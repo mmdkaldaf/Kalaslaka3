@@ -110,12 +110,16 @@ def profile_view(actor, bot_id, uid):
     if not u:
         raise core.UserError("چنین کاربری ثبت نشده است.")
     blocked = b.STORE.is_blocked(bot_id, uid)
+    until = b.STORE.suspended_until(bot_id, uid)
+    status = "مسدود" if blocked else "فعال"
+    if until:
+        status = "تعلیق تا " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
     done = b.STORE.one("SELECT COUNT(*) c, COALESCE(SUM(bytes),0) s FROM jobs "
                        "WHERE bot_id = ? AND user_id = ? AND status = 'done'", bot_id, uid)
     lines = [f"👤 {u['first_name'] or ''}" + (f" (@{u['username']})" if u["username"] else ""),
              f"شناسه: {uid} · ربات {bot_id}",
              f"عضویت: {date(u['created_at'])} · آخرین فعالیت: {date(u['last_seen'])}",
-             f"وضعیت: {'مسدود' if blocked else 'فعال'}",
+             f"وضعیت: {status}",
              f"معرف: {u['referrer_id'] or '—'}",
              f"دانلود موفق: {done['c']} · {core.human_bytes(done['s'])}"]
     if b.can(actor, "finance.view"):
@@ -137,8 +141,11 @@ def profile_view(actor, bot_id, uid):
         extra.append(Btn("👤 معرف", callback_data=f"adm:u:{bot_id}:{u['referrer_id']}"))
     buttons += [extra[i:i + 2] for i in range(0, len(extra), 2)]
     if b.can(actor, "users.block") and uid != b.rs.OWNER_ID:
-        buttons.append([Btn("رفع مسدودی" if blocked else "مسدود کردن در همه‌ی ربات‌ها",
+        buttons.append([Btn("رفع تعلیق" if until else "رفع مسدودی" if blocked else "مسدود کردن در همه‌ی ربات‌ها",
                             callback_data=f"adm:blk:{bot_id}:{uid}:{int(not blocked)}")])
+        if not blocked:
+            buttons.append([Btn(f"⏸ تعلیق {title}", callback_data=f"adm:sus:{bot_id}:{uid}:{days}")
+                            for days, title in SUSPEND.items()])
     if b.can(actor, "finance.view") or b.can(actor, "plans.manage"):
         buttons.append([Btn("💳 حساب مالی و اشتراک", callback_data=f"fin:u:{bot_id}:{uid}")])
     buttons.append([Btn("↩️ بازگشت", callback_data="adm:users:all:0")])
@@ -209,7 +216,8 @@ def audit_view(page):
 
 
 # ---------------- مسیریاب دکمه‌های مدیریت ----------------
-NEEDS = {"users": "users.view", "u": "users.view", "blk": "users.block", "audit": "audit.view",
+SUSPEND = {1: "۱ روزه", 7: "۷ روزه"}
+NEEDS = {"users": "users.view", "u": "users.view", "blk": "users.block", "sus": "users.block", "audit": "audit.view",
          **{a: "downloads.manage" for a in ("dl", "dj", "dc", "dr", "disk", "clean")}}
 OWNER_ONLY = {"staff", "a", "role", "roles", "perm", "del", "delok", "rd", "rdc", "rdt", "rdd", "rddok"}
 
@@ -233,6 +241,14 @@ async def on_admin(update, ctx):
     elif action == "blk":
         b.set_block(actor, int(args[1]), args[2] == "1")
         view = profile_view(actor, int(args[0]), int(args[1]))
+    elif action == "sus":
+        bot_id, uid, days = int(args[0]), int(args[1]), int(args[2])
+        if days not in SUSPEND:
+            raise core.UserError("مدت تعلیق نامعتبر است.")
+        if b.STORE.is_blocked(bot_id, uid) and not b.STORE.suspended_until(bot_id, uid):
+            raise core.UserError("این کاربر مسدود دائمی است.")
+        b.set_block(actor, uid, True, until=int(time.time()) + days * 86400)
+        view = profile_view(actor, bot_id, uid)
     elif action in dl.ADMIN_ACTIONS:
         view = await dl.admin_action(actor, action, args)
     elif action == "audit":

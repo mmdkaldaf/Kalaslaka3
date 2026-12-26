@@ -248,7 +248,7 @@ class Recovery(unittest.TestCase):
         self.assertEqual(s.claim_download("h", True)[1], None)
         self.assertEqual(s.remaining(1, "d", 100), 95)
         self.assertEqual((s.get_link("h")["bot_id"], s.get_link("h")["chat_id"]), (0, None))
-        self.assertTrue(os.path.exists(path + ".before-v8"))
+        self.assertTrue(os.path.exists(path + ".before-v9"))
         platform.Platform(path)  # اجرای دوباره بی‌اثر است
 
     def test_backup_restores_money_and_keeps_n(self):
@@ -296,11 +296,11 @@ class Migration(unittest.TestCase):
     def test_v1_with_money_but_no_links_is_backed_up_then_upgraded(self):
         path = v1_database()
         s = platform.Platform(path)
-        self.assertEqual((version(path), s.balance(0, 5)), (8, 700))
-        self.assertEqual(version(path + ".before-v8"), 1)
-        os.remove(path + ".before-v8")
+        self.assertEqual((version(path), s.balance(0, 5)), (9, 700))
+        self.assertEqual(version(path + ".before-v9"), 1)
+        os.remove(path + ".before-v9")
         platform.Platform(path)  # اجرای دوباره: نه Migration، نه پشتیبان تازه
-        self.assertFalse(os.path.exists(path + ".before-v8"))
+        self.assertFalse(os.path.exists(path + ".before-v9"))
 
     def test_failed_backup_or_migration_changes_nothing(self):
         path = v1_database()
@@ -325,7 +325,7 @@ class Migration(unittest.TestCase):
         old.seen(0, 5)
         old.db.close()
         s = platform.Platform(path)
-        self.assertEqual((version(path), version(path + ".before-v8")), (8, 2))
+        self.assertEqual((version(path), version(path + ".before-v9")), (9, 2))
         self.assertEqual((s.user(0, 5)["notify"], s.permissions(5)), (1, set()))
         s.seen(0, 6)  # همان INSERT نسخه‌ی قبل، برای بازگشت
 
@@ -725,7 +725,8 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
                 await self.settle()
         for prefix in ("dl:j:", "dl:link:", "dl:delok:", "dl:retry:", "adm:dj:", "adm:dr:", "adm:clean", "adm:rd",
                        "adm:rdt:", "adm:rddok:", "adm:users:", "adm:users:all:1", "adm:u:", "adm:blk:", "adm:a:", "adm:perm:", "adm:roles:",
-                       "adm:delok:", "adm:audit:", "adm:home", "acc:notify:", "acc:me", "plans"):
+                       "adm:delok:", "adm:audit:", "adm:home", "acc:notify:", "acc:me", "plans",
+                       "adm:sus:", "p:sec", "p:secint", "p:secrt", "p:secerr:"):
             self.assertTrue(any(d.startswith(prefix) for d in seen), prefix)
         self.assertTrue(all(len(d.encode()) <= 64 for d in seen))
 
@@ -788,7 +789,7 @@ class Finance(unittest.TestCase):
                        "VALUES (0, 5, 'wallet', 700, 'topup', 't', 't', 1)")
         old.db.close()
         s = platform.Platform(path)
-        self.assertEqual((version(path), version(path + ".before-v8"), s.balance(0, 5)), (8, 4, 700))
+        self.assertEqual((version(path), version(path + ".before-v9"), s.balance(0, 5)), (9, 4, 700))
         s.db.execute("INSERT INTO ledger (bot_id, user_id, account, amount, kind, ref, idem, created_at) "
                      "VALUES (0, 5, 'wallet', 1, 'topup', 'u', 'u', 1)")  # INSERT نسخه‌ی قبل، برای بازگشت
         s.add_plan("x", "x")
@@ -979,7 +980,7 @@ class Growth(unittest.TestCase):
         old.db.execute("INSERT INTO discounts VALUES ('OLD', 25, 3, 2)")
         old.db.close()
         s = platform.Platform(path)
-        self.assertEqual((version(path), version(path + ".before-v8")), (8, 5))
+        self.assertEqual((version(path), version(path + ".before-v9")), (9, 5))
         self.assertEqual(s.quote(0, {"id": 0, "code": "x", "price": 100}, "OLD"), 75)
         self.assertEqual(s.one("SELECT uses FROM discounts")["uses"], 2)
 
@@ -1481,7 +1482,7 @@ class SupportStore(unittest.TestCase):
             s.db.execute("INSERT INTO deliveries (broadcast_id, bot_id, user_id) VALUES (1, 0, 5)")
             s.db.close()
         s = platform.Platform(path)
-        self.assertEqual((version(path), version(path + ".before-v8"), s.balance(0, 5)), (8, 7, 700))
+        self.assertEqual((version(path), version(path + ".before-v9"), s.balance(0, 5)), (9, 7, 700))
         self.assertEqual([r["text"] for r in s.due_deliveries()], ["old"])
         # کد قبلی با ستون‌های نام‌دار درج می‌کند
         s.db.execute("INSERT INTO broadcasts (text, send_at) VALUES ('rollback', 1)")

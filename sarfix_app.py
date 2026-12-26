@@ -231,6 +231,8 @@ async def handle_dl(request: web.Request):
     if not th:
         raise web.HTTPNotFound()
     row = STORE.get_link(th)
+    if row and link_closed(row):  # لینک کاربر مسدود یا ربات مسدود هم بسته است
+        raise web.HTTPGone(text="این لینک در دسترس نیست.")
     nbytes = 0
     if row and request.method != "HEAD" and os.path.exists(row["path"]):
         nbytes = requested_bytes(request, row["path"])
@@ -242,7 +244,13 @@ async def handle_dl(request: web.Request):
         raise web.HTTPNotFound()
     return web.FileResponse(row["path"], headers={
         "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row["filename"]),
-        "Cache-Control": "no-store"})
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'"})
+
+
+def link_closed(row):
+    bot = STORE.bot(row["bot_id"]) if row["bot_id"] else None
+    return bool(bot and bot["banned"]) or STORE.is_blocked(row["bot_id"], row["user_id"])
 
 
 def sweep():
@@ -278,6 +286,11 @@ def make_web_app():
 
 
 async def health(request):
+    try:
+        STORE.one("SELECT 1 FROM settings LIMIT 1")
+    except Exception as e:
+        log.error("health check failed: %s", type(e).__name__)
+        return web.Response(status=503, text="SARFIX database error")
     return web.Response(text="SARFIX ok")
 
 

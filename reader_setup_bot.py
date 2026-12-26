@@ -89,7 +89,9 @@ def owner_only(fn):
             return await fn(update, ctx)
         except Exception as e:  # هرگز متن حساس در خطا نیست
             logging.exception("handler error")
-            await update.effective_chat.send_message(f"❌ {type(e).__name__}: {str(e)[:200]}")
+            # متن خطای کتابخانه‌ها ممکن است داده‌ی حساس داشته باشد؛ فقط پیام‌های خودمان نشان داده می‌شود
+            detail = f": {str(e)[:200]}" if isinstance(e, (KeyError, RuntimeError, NoAccess)) else ""
+            await update.effective_chat.send_message(f"❌ {type(e).__name__}{detail}")
     return wrapper
 
 
@@ -102,6 +104,9 @@ async def _delete(update):
 
 @owner_only
 async def genkey(update, ctx):
+    if KEY:  # کلید تازه، سشن‌ها و توکن‌های ذخیره‌شده را بی‌مصرف می‌کرد
+        await update.effective_chat.send_message("کلید رمزنگاری از قبل تنظیم شده است؛ کلید تازه ساخته نمی‌شود.")
+        return
     await update.effective_chat.send_message(
         "کلید رمزنگاری سشن‌ها (محرمانه):\n\n<code>" + Fernet.generate_key().decode() + "</code>\n\n"
         "آن را در Railway با نام <code>TOKEN_ENCRYPTION_KEY</code> (با آندرلاین‌ها) بگذار و Redeploy کن. "
@@ -158,10 +163,11 @@ async def _finish(update, ctx):
     enc = fernet.encrypt(sess.encode()).decode()
     rd[label] = {"enc": enc, "id": me.id, "added": int(time.time())}
     save(rd)
-    await update.effective_chat.send_message(
-        f"✅ {label} ثبت شد: {me.first_name or ''} (id {me.id})\n\n"
-        "پشتیبان رمزنگاری‌شده (برای متغیر <code>READER_BLOBS</code> در Railway، فقط اگر Volume نداری):\n"
-        f"<code>{label}={enc}</code>", parse_mode="HTML")
+    text = f"✅ {label} ثبت شد: {me.first_name or ''} (id {me.id})"
+    if DATA != "/data":  # با Volume لازم نیست سشن رمزشده در تاریخچه‌ی گفت‌وگو بماند
+        text += ("\n\nپشتیبان رمزنگاری‌شده (برای متغیر <code>READER_BLOBS</code> در Railway، فقط اگر Volume نداری):\n"
+                 f"<code>{label}={enc}</code>")
+    await update.effective_chat.send_message(text, parse_mode="HTML")
     return ConversationHandler.END
 
 

@@ -2,7 +2,7 @@
 """SARFIX — لایه‌ی داده و قواعد کسب‌وکار (بدون تلگرام): Tenant، پلن، دفترکل، اشتراک، معرف،
 کانال تأییدشده، تاریخچه، پیام همگانی، Migration و پشتیبان. همه‌ی مبالغ عدد صحیح‌اند.
 bot_id=0 ربات مادر است؛ ربات‌های فرزند شناسه‌ی مثبت دارند."""
-import os, re, time, shutil, sqlite3
+import os, re, time, shutil
 from contextlib import contextmanager
 import sarfix_core as core
 import sarfix_migrations as migrations
@@ -12,6 +12,7 @@ import sarfix_settings as conf
 ALL_BOTS = -1
 DAY = 86400
 MAX_OPEN_TICKETS = 5
+MAX_ERRORS = 500
 TICKET_CATEGORIES = {"download": "مشکل دانلود", "payment": "مشکل پرداخت", "sub": "مشکل اشتراک",
                      "wallet": "مشکل کیف پول", "account": "مشکل حساب", "idea": "پیشنهاد", "bug": "گزارش خطا",
                      "other": "سایر"}
@@ -135,7 +136,8 @@ class Platform(core.Store):
                      "AND s.status = 'active' AND s.expires_at > ?)", (now,)),
             "tickets": ("EXISTS (SELECT 1 FROM tickets s WHERE s.bot_id = u.bot_id AND s.user_id = u.user_id "
                         "AND s.status != 'closed')", ()),
-            "blocked": ("EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = u.user_id AND b.bot_id IN (u.bot_id, -1))",
+            "blocked": ("EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = u.user_id AND b.bot_id IN (u.bot_id, -1) "
+                        "AND (b.until IS NULL OR b.until > CAST(strftime('%s','now') AS INTEGER)))",
                         ()),
         }[kind]
         total = self.one(f"SELECT COUNT(*) c FROM users u WHERE {where}", *args)["c"]
@@ -179,12 +181,82 @@ class Platform(core.Store):
             self.audit(actor, "role_removed", user_id)
 
     def is_blocked(self, bot_id, user_id):
-        return bool(self.one("SELECT 1 FROM blocks WHERE user_id = ? AND bot_id IN (?, ?)", user_id, bot_id, ALL_BOTS))
+        return bool(self.one("SELECT 1 FROM blocks WHERE user_id = ? AND bot_id IN (?, ?) "
+                             "AND (until IS NULL OR until > ?)", user_id, bot_id, ALL_BOTS, int(time.time())))
 
-    def block(self, user_id, bot_id=ALL_BOTS, blocked=True):
-        sql = "INSERT OR IGNORE INTO blocks (bot_id, user_id) VALUES (?, ?)" if blocked else \
-            "DELETE FROM blocks WHERE bot_id = ? AND user_id = ?"
-        self.db.execute(sql, (bot_id, user_id))
+    def block(self, user_id, bot_id=ALL_BOTS, blocked=True, until=None):
+        """until خالی = مسدودی دائمی؛ وگرنه تعلیق تا آن لحظه."""
+        if blocked:
+            self.db.execute("INSERT INTO blocks (bot_id, user_id, until) VALUES (?, ?, ?) "
+                            "ON CONFLICT (bot_id, user_id) DO UPDATE SET until = excluded.until",
+                            (bot_id, user_id, until))
+        else:
+            self.db.execute("DELETE FROM blocks WHERE bot_id = ? AND user_id = ?", (bot_id, user_id))
+
+    def suspended_until(self, bot_id, user_id):
+        """پایان تعلیق فعال؛ None اگر تعلیقی نیست یا مسدودی دائمی است."""
+        rows = self.q("SELECT until FROM blocks WHERE user_id = ? AND bot_id IN (?, ?) "
+                      "AND (until IS NULL OR until > ?)", user_id, bot_id, ALL_BOTS, int(time.time()))
+        untils = [r["until"] for r in rows]
+        return max(untils) if untils and None not in untils else None
+
+    def claim_download(self, *args, **kwargs):
+        """خواندن و افزایش شمارنده یک تراکنش است تا دو اتصال هم‌زمان از سقف دریافت رد نشوند."""
+        with self.tx():
+            return super().claim_download(*args, **kwargs)
+
+    def add_report_once(self, link_id, user_id):
+        """False اگر همین کاربر قبلاً همین لینک را گزارش کرده باشد."""
+        with self.tx():
+            if self.one("SELECT 1 FROM reports WHERE link_id = ? AND user_id = ?", link_id, user_id):
+                return False
+            self.add_report(link_id, user_id)
+            return True
+
+    # ---------- خطا و سلامت ----------
+    def log_error(self, category, kind, place, bot_id=0, job_id=None):
+        """فقط نوع خطا ذخیره می‌شود، نه متن آن. خروجی: کد پیگیری."""
+        eid = self.db.execute(
+            "INSERT INTO errors (category, kind, place, bot_id, job_id, created_at) VALUES (?,?,?,?,?,?)",
+            (category, kind[:80], place[:80], bot_id, job_id, int(time.time()))).lastrowid
+        self.db.execute("DELETE FROM errors WHERE id <= ?", (eid - MAX_ERRORS,))
+        return f"E{eid}"
+
+    def integrity_problems(self, files=True):
+        """فهرست ناسازگاری‌ها؛ خالی یعنی سالم. فقط می‌خواند."""
+        check = self.db.execute("PRAGMA quick_check").fetchone()[0]
+        if check != "ok":
+            return [f"ساختار دیتابیس: {check[:200]}"]
+        checks = (
+            ("موجودی منفی کیف پول",
+             "SELECT bot_id || ':' || user_id FROM ledger WHERE account = 'wallet' "
+             "GROUP BY bot_id, user_id HAVING SUM(amount) < 0"),
+            ("واریز تأییدشده بدون ردیف دفترکل",
+             "SELECT id FROM topups t WHERE status = 'approved' "
+             "AND NOT EXISTS (SELECT 1 FROM ledger WHERE idem = 'topup:' || t.id)"),
+            ("خرید بدون برداشت از کیف پول",
+             "SELECT id FROM purchases p WHERE NOT EXISTS "
+             "(SELECT 1 FROM ledger WHERE idem = 'purchase:' || p.id || ':wallet')"),
+            ("بازپرداخت ناقص خرید",
+             "SELECT DISTINCT p.id FROM purchases p JOIN ledger l ON l.ref = 'purchase:' || p.id "
+             "WHERE p.status = 'refunded' GROUP BY p.id, l.bot_id, l.user_id, l.account HAVING SUM(l.amount) != 0"),
+            ("برداشت بدون ردیف دفترکل",
+             "SELECT id FROM withdrawals w WHERE NOT EXISTS (SELECT 1 FROM ledger WHERE idem = 'wd:' || w.id)"),
+            ("حجم رزروشده بدون دانلود فعال (اشتراک)",
+             "SELECT id FROM subscriptions s WHERE reserved_bytes > 0 AND NOT EXISTS (SELECT 1 FROM jobs j "
+             "WHERE j.status = 'running' AND j.bot_id = s.bot_id AND j.user_id = s.user_id)"),
+        )
+        problems = []
+        for title, sql in checks:
+            ids = [str(r[0]) for r in self.db.execute(sql)]
+            if ids:
+                problems.append(f"{title}: {len(ids)} مورد ({'، '.join(ids[:5])})")
+        missing = [] if not files else [str(r["id"]) for r in self.db.execute(
+            "SELECT id, path FROM links WHERE deleted = 0 AND revoked = 0 AND expires_at > ?", (int(time.time()),))
+            if not os.path.exists(r["path"])]
+        if missing:
+            problems.append(f"لینک فعال بدون فایل: {len(missing)} مورد ({'، '.join(missing[:5])})")
+        return problems
 
     # ---------- ربات‌های فرزند ----------
     def add_bot(self, owner_id, tg_id, username, token_enc):
@@ -329,13 +401,14 @@ class Platform(core.Store):
         if not 0 < amount <= MAX_AMOUNT:
             raise core.UserError("مبلغ نامعتبر")
         note = note.strip()[:200]
-        if note and self.one("SELECT 1 FROM topups WHERE note = ? AND status IN ('pending','approved')", note):
-            raise core.UserError("این کد پیگیری قبلاً ثبت شده است.")
-        if self.one("SELECT COUNT(*) c FROM topups WHERE bot_id = ? AND user_id = ? AND status = 'pending'",
-                    bot_id, user_id)["c"] >= 3:
-            raise core.UserError("چند درخواست در انتظار داری؛ صبر کن بررسی شوند.")
-        return self.db.execute("INSERT INTO topups (bot_id, user_id, amount, note, created_at) VALUES (?,?,?,?,?)",
-                               (bot_id, user_id, amount, note, int(time.time()))).lastrowid
+        with self.tx():  # بررسی تکراری‌بودن و ثبت با هم، تا دو درخواست هم‌زمان رد نشوند
+            if note and self.one("SELECT 1 FROM topups WHERE note = ? AND status IN ('pending','approved')", note):
+                raise core.UserError("این کد پیگیری قبلاً ثبت شده است.")
+            if self.one("SELECT COUNT(*) c FROM topups WHERE bot_id = ? AND user_id = ? AND status = 'pending'",
+                        bot_id, user_id)["c"] >= 3:
+                raise core.UserError("چند درخواست در انتظار داری؛ صبر کن بررسی شوند.")
+            return self.db.execute("INSERT INTO topups (bot_id, user_id, amount, note, created_at) VALUES (?,?,?,?,?)",
+                                   (bot_id, user_id, amount, note, int(time.time()))).lastrowid
 
     def decide_topup(self, topup_id, approve, admin):
         with self.tx():
@@ -1031,12 +1104,11 @@ class Platform(core.Store):
         os.makedirs(directory, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
         path = os.path.join(directory, f"sarfix-{stamp}.db")
-        copy = sqlite3.connect(path)
-        self.db.backup(copy)
-        copy.close()
+        migrations.verified_copy(self.db, path)  # کپی خراب جای پشتیبان سالم را نمی‌گیرد
         for f in extra_files:
             if os.path.exists(f):
                 shutil.copy2(f, os.path.join(directory, os.path.basename(f) + ".bak"))
-        for old in sorted(n for n in os.listdir(directory) if n.startswith("sarfix-"))[:-keep]:
+        for old in sorted(n for n in os.listdir(directory)
+                          if n.startswith("sarfix-") and n.endswith(".db"))[:-keep]:
             os.remove(os.path.join(directory, old))
         return path
