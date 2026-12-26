@@ -2,7 +2,7 @@
 """SARFIX — راه‌اندازی و آزمایش اکانت‌های Reader (مرحله ۲، بخش ۱). فقط برای مالک.
 متغیرها: BOT_TOKEN, OWNER_ID, API_ID, API_HASH, TOKEN_ENCRYPTION_KEY (با /genkey بساز)
 دستورها: /genkey  /addreader  /readers  /join لینک_دعوت  /readtest لینک_پیام  /admins لینک_پیام"""
-import os, re, json, time, logging
+import os, re, sys, json, time, logging
 from contextlib import asynccontextmanager
 from cryptography.fernet import Fernet
 from telegram import Update
@@ -15,7 +15,7 @@ from telethon.errors import (SessionPasswordNeededError, PhoneCodeInvalidError, 
 from telethon.tl.types import Channel, ChannelParticipantsAdmins
 from telethon.tl.functions.messages import ImportChatInviteRequest
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, stream=sys.stdout)  # Railway خروجی stderr را «خطا» می‌شمارد
 logging.getLogger("httpx").setLevel(logging.WARNING)  # آدرس درخواست‌ها شامل توکن ربات است
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 OWNER_ID = int(os.environ["OWNER_ID"])

@@ -1,8 +1,37 @@
 # SARFIX — وضعیت پروژه
 
+## مرحله دهم بخش ۳۷: استقرار (2026-12-26)
+
+شاخه `feat/deploy-stage10`. **کد و تست خودکار دارد؛ Merge و Deploy نشده. تنظیمات Railway تغییر نکرده.**
+
+انجام‌شده:
+
+- بررسی متغیرها پیش از بازشدن دیتابیس؛ `python sarfix_app.py --check` با آزمایش Migration روی کپی.
+- ناظر کارهای پس‌زمینه و راه‌اندازی دوباره‌ی ربات فرزندی که بالا نیامده؛ قفل برای جلوگیری از دو polling.
+- `/` تا وقتی ربات مادر polling نکند یا Volume نوشتنی نباشد 503 می‌دهد.
+- صفحه «🚀 استقرار» (فقط مالک) با «آزمایش آدرس عمومی»؛ `smoke_test.py`.
+- لاگ‌ها به stdout (در Railway همه «error» نشان داده می‌شدند)؛ نسخه‌ی وابستگی‌ها و Python 3.12 ثابت شد.
+- راهنمای `docs/DEPLOY.md`.
+
+دیتابیس: **هیچ Migration یا تغییر ساختاری ندارد** (همان نسخه ۹). دیتابیس Production باز یا تغییر داده نشد.
+
+تست: **۱۴۳ از ۱۴۳ موفق** (`test_core` ۶، `test_app` ۱۴، `test_platform` ۸۸، `test_security` ۲۳، `test_deploy` ۱۲)، با Bot API ساختگی. `test_deploy` پردازه‌ی واقعی را اجرا و با SIGTERM تمیز متوقف می‌کند.
+
+وضعیت Production (بررسی فقط‌خواندنی، 2026-12-26): سرویس `Kalaslaka3` از `main` (`05cb9fb`)، Volume ‏500MB روی `/data`، دو دامنه، صفر ربات فرزند. `smoke_test.py` روی هر دو دامنه (کد فعلی، نه این شاخه) موفق. **Volume Backup و زمان‌بندی ندارد.** Healthcheck و Draining تنظیم نشده. یک Deploy در 23:03 UTC در مرحله Build شکست خورد و علت آن معلوم نیست (لاگی نیست). هشدار «بدون Volume» در بخش مرحله نهم دیگر درست نیست.
+
+نیازمند تأیید مالک: Volume Backup، سپس Merge، سپس تنظیمات جدول `docs/DEPLOY.md`.
+
+### هنوز تست واقعی نشده
+
+- ساخت (Build) این شاخه روی Railway با `.python-version` و نسخه‌های ثابت.
+- Healthcheck، Draining و SIGTERM روی Railway؛ Restart هنگام دانلود واقعی.
+- صفحه استقرار و آزمایش آدرس عمومی در تلگرام واقعی.
+- `--check` داخل Container روی دیتابیس Production.
+- دانلود واقعی، Reader واقعی، ربات فرزند واقعی، و ماندن داده‌ها پس از Restart.
+
 ## مرحله نهم بخش ۳۷: امنیت و کیفیت (2026-12-26)
 
-شاخه `feat/security-stage9`. **کد و تست خودکار دارد؛ Merge و Deploy نشده.**
+شاخه `feat/security-stage9`. **Merge شده (#4) و Deploy شده.**
 
 **هشدار (بررسی فقط‌خواندنی Railway در 2026-12-26):** سرویس Production (`Kalaslaka3`، از `main`) **هیچ Volumeی ندارد**. دیتابیس، پشتیبان‌ها و `readers.json` داخل Container هستند و با هر Deploy پاک می‌شوند. پیش از استفاده واقعی باید Volume روی `/data` وصل شود.
 

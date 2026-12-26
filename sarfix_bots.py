@@ -11,6 +11,7 @@ from telegram.ext import (ApplicationBuilder, CommandHandler, MessageHandler, Ca
 import reader_setup_bot as rs
 import sarfix_core as core
 import sarfix_app as app_core
+import sarfix_deploy as deploy
 import sarfix_roles as roles
 import sarfix_settings as conf
 
@@ -26,6 +27,7 @@ CHILDREN = {}   # bot_id -> Application
 RUNNING = {}    # job_id -> (bot_id, user_id, task)
 _hits = {}
 _pruned = [0.0]
+_children_lock = asyncio.Lock()  # دو راه‌اندازی هم‌زمان یک توکن یعنی دو polling
 
 DOWNLOAD, SUB, WALLET, INVITE, AGENCY, HISTORY, HELP, SUPPORT, MYBOTS, MANAGE = (
     "⬇️ دانلود", "📦 اشتراک من", "💰 کیف پول", "🎁 دعوت دوستان", "🤝 نمایندگی", "🕘 تاریخچه",
@@ -856,60 +858,74 @@ def build(token, bot_id):
 
 
 async def start_child(bot_id):
-    row = STORE.bot(bot_id)
-    if not row or not row["active"] or row["banned"] or bot_id in CHILDREN:
-        return bot_id in CHILDREN
-    try:
-        child = build(rs.fernet.decrypt(row["token_enc"].encode()).decode(), bot_id)
-        await child.initialize()
-        await child.start()
-        await child.updater.start_polling()
-    except Exception as e:  # فقط نوع خطا؛ متن ممکن است توکن داشته باشد
-        log.error("child bot %s failed to start: %s", bot_id, type(e).__name__)
-        return False
-    CHILDREN[bot_id] = child
-    return True
+    async with _children_lock:
+        row = STORE.bot(bot_id)
+        if not row or not row["active"] or row["banned"] or bot_id in CHILDREN:
+            return bot_id in CHILDREN
+        try:
+            child = build(rs.fernet.decrypt(row["token_enc"].encode()).decode(), bot_id)
+            await child.initialize()
+            await child.start()
+            await child.updater.start_polling()
+        except Exception as e:  # فقط نوع خطا؛ متن ممکن است توکن داشته باشد
+            log.error("child bot %s failed to start: %s", bot_id, type(e).__name__)
+            return False
+        CHILDREN[bot_id] = child
+        return True
 
 
 async def stop_child(bot_id):
-    child = CHILDREN.pop(bot_id, None)
-    if child:
-        await child.updater.stop()
-        await child.stop()
-        await child.shutdown()
+    async with _children_lock:
+        child = CHILDREN.pop(bot_id, None)
+        if child:
+            await child.updater.stop()
+            await child.stop()
+            await child.shutdown()
+
+
+async def start_children():
+    """ربات‌های فعالی که بالا نیستند (مثلاً خطای شبکه هنگام شروع) دوباره راه می‌افتند."""
+    for row in STORE.q("SELECT id FROM bots WHERE active = 1 AND banned = 0"):
+        if row["id"] not in CHILDREN:
+            await start_child(row["id"])
 
 
 async def post_init(application):
     import sarfix_downloads as downloads
     import sarfix_notify as notices
+    deploy.STATE["mother"] = application
     STORE.recover(CFG.files_dir)
     STORE.recover_deliveries()
     runner = web.AppRunner(app_core.make_web_app(), access_log=None)  # مسیر درخواست شامل توکن دانلود است
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", CFG.port).start()
     CHILDREN[0] = application
-    for row in STORE.q("SELECT id FROM bots WHERE active = 1 AND banned = 0"):
-        await start_child(row["id"])
+    await start_children()
     application.bot_data["runner"] = runner
     await downloads.resume()
-    application.bot_data["tasks"] = [asyncio.create_task(x()) for x in
-                                     (app_core.cleanup_loop, backup_loop, broadcast_loop, notices.scan_loop)]
+    supervisor = deploy.STATE["supervisor"] = deploy.Supervisor()
+    for name, factory in (("cleanup", app_core.cleanup_loop), ("backup", backup_loop),
+                          ("broadcast", broadcast_loop), ("notices", notices.scan_loop)):
+        supervisor.start(name, factory)
+    supervisor.watch(start_children)
     log.info("web server on :%s | base url: %s | child bots: %s", CFG.port,
              CFG.base_url or "(PUBLIC_BASE_URL خالی است!)", len(CHILDREN) - 1)
 
 
 async def post_stop(application):
     import sarfix_downloads as downloads
+    if deploy.STATE["supervisor"]:  # پیش از خاموش‌کردن ربات‌ها، تا ناظر دوباره روشنشان نکند
+        await deploy.STATE["supervisor"].stop()
     await downloads.shutdown()
 
 
 async def post_shutdown(application):
-    for task in application.bot_data["tasks"]:
-        task.cancel()
     CHILDREN.pop(0, None)
     for bot_id in list(CHILDREN):
         await stop_child(bot_id)
-    await application.bot_data["runner"].cleanup()
+    if "runner" in application.bot_data:
+        await application.bot_data["runner"].cleanup()
+    deploy.STATE.update(mother=None, supervisor=None)
 
 
 def run():
