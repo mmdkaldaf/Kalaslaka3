@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """SARFIX — پنل مدیریت (p:): داشبورد، ربات‌ها، کانال‌ها، گزارش‌ها، هزینه‌ها، تنظیمات، منابع و عملیات کاربر.
 فقط ربات مادر. مجوز هر دکمه و هر ورودی متنی دوباره در سرور بررسی می‌شود."""
-import os, shutil, time
+import os, json, shutil, sqlite3, tempfile, time
 from telegram import InlineKeyboardButton as Btn
 from telegram.error import TelegramError
 
@@ -10,6 +10,7 @@ import sarfix_bots as b
 import sarfix_core as core
 import sarfix_downloads as dl
 import sarfix_finance as fin
+import sarfix_platform as platform
 import sarfix_settings as conf
 
 show, date, back, nav, number, ask = fin.show, fin.date, fin.back, fin.nav, fin.number, fin.ask
@@ -55,6 +56,7 @@ def home_buttons(uid):
         (may("reports.view"), "🚦 منابع و سلامت", "p:res"),
         (may("settings.manage"), "⚙️ تنظیمات", "p:set:0"),
         (owner, "🛡 مدیران و مجوزها", "adm:staff"),
+        (owner, "🔒 امنیت", "p:sec"),
         (may("audit.view"), "🧾 گزارش عملیات", "adm:audit:0"),
         (may("system.backup"), "💾 پشتیبان‌گیری", "p:bk"),
         (True, "📖 دستورهای متنی", "p:help"),
@@ -232,11 +234,7 @@ def resources_view():
             memory = next(int(line.split()[1]) * 1024 for line in f if line.startswith("VmRSS:"))
     except (OSError, StopIteration):
         memory = None
-    try:
-        latest = max(os.path.getmtime(os.path.join(b.BACKUP_DIR, n))
-                     for n in os.listdir(b.BACKUP_DIR) if n.startswith("sarfix-"))
-    except (OSError, ValueError):
-        latest = None
+    latest = b.latest_backup()
     path = b.STORE.one("PRAGMA database_list")["file"]
     lines = ["🚦 منابع و سلامت",
              f"دیسک آزاد: {core.human_bytes(disk.free)} از {core.human_bytes(disk.total)}",
@@ -247,8 +245,83 @@ def resources_view():
              f"دانلود جاری و صف: {b.STORE.active_jobs()} از {b.STORE.setting('max_queue_jobs')}",
              f"ربات‌های در حال اجرا: {len(b.CHILDREN)} · Readerها: {len(rs.load())}",
              f"پیام در صف ارسال: {val('SELECT COUNT(*) FROM deliveries WHERE status = ?', 'pending')}",
-             "آخرین پشتیبان: " + (time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(latest)) if latest else "—")]
+             "آخرین پشتیبان: " + stamp(latest[1] if latest else None)]
     return "\n".join(lines), [[Btn("🔄 تازه‌سازی", callback_data="p:res")], HOME]
+
+
+# ---------------- امنیت (فقط مالک) ----------------
+CATEGORIES = {"telegram": "تلگرام", "reader": "Reader", "database": "دیتابیس", "storage": "فایل و دیسک",
+              "network": "شبکه", "internal": "داخلی"}
+
+
+def stamp(ts):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts)) if ts else "—"
+
+
+def security_view():
+    """فقط وضعیت تنظیم‌ها؛ مقدار هیچ کلیدی نشان داده نمی‌شود."""
+    now = int(time.time())
+    checks = ((bool(rs.fernet), "کلید رمزنگاری (TOKEN_ENCRYPTION_KEY)"),
+              (b.CFG.base_url.startswith("https://"), "آدرس عمومی با https"),
+              (rs.DATA == "/data", "ذخیره روی Volume"))
+    latest = b.latest_backup()
+    blocked = val("SELECT COUNT(DISTINCT user_id) FROM blocks WHERE until IS NULL OR until > ?", now)
+    lines = ["🔒 امنیت"] + [f"{'✅' if ok else '⚠️'} {title}" for ok, title in checks]
+    lines += [f"ربات برای عموم: {'باز' if b.is_open(0) else 'بسته'} · سقف هر کاربر: "
+              f"{b.STORE.setting('rate_per_minute')} درخواست در دقیقه",
+              f"کاربران مسدود یا تعلیق: {blocked}",
+              f"خطاهای ۲۴ ساعت اخیر: {val('SELECT COUNT(*) FROM errors WHERE created_at >= ?', now - DAY)}",
+              f"آخرین پشتیبان: {stamp(latest[1] if latest else None)}"]
+    buttons = [[Btn("🧪 بررسی یکپارچگی", callback_data="p:secint"),
+                Btn("♻️ بازیابی آزمایشی", callback_data="p:secrt")],
+               [Btn("🧯 خطاهای اخیر", callback_data="p:secerr:0"), Btn("⛔ مسدودها", callback_data="adm:users:blocked:0")],
+               [Btn("🔄 تازه‌سازی", callback_data="p:sec")], HOME]
+    return "\n".join(lines), buttons
+
+
+def integrity_view():
+    problems = b.STORE.integrity_problems()
+    text = "✅ ناسازگاری پیدا نشد." if not problems else "⚠️ ناسازگاری‌ها:\n" + "\n".join(problems)
+    return f"🧪 بررسی یکپارچگی\n{text}", [back("p:sec")]
+
+
+def restore_drill():
+    """تازه‌ترین پشتیبان در پوشه‌ی موقت باز، Migrate و بررسی می‌شود؛ دیتابیس اصلی دست نمی‌خورد."""
+    latest = b.latest_backup()
+    if not latest:
+        return "هنوز پشتیبانی نیست؛ از «💾 پشتیبان‌گیری» یکی بساز."
+    name = os.path.basename(latest[0])
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "restore.db")
+            shutil.copy2(latest[0], path)
+            copy = platform.Platform(path)
+            try:
+                # فایل‌های دانلود در پشتیبان نیستند؛ نبودنشان در این آزمایش خطا حساب نمی‌شود
+                problems = copy.integrity_problems(files=False)
+                counts = [copy.one(f"SELECT COUNT(*) FROM {t}")[0] for t in ("users", "bots", "ledger")]
+            finally:
+                copy.db.close()
+        readers = os.path.join(b.BACKUP_DIR, os.path.basename(rs.FILE) + ".bak")
+        if os.path.exists(readers):
+            with open(readers, encoding="utf-8") as f:
+                json.load(f)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as e:
+        code = b.record_error(e, "بازیابی آزمایشی")
+        return f"❌ {name} قابل بازیابی نیست. کد پیگیری: {code}"
+    result = "سالم است." if not problems else "باز شد ولی ناسازگاری دارد:\n" + "\n".join(problems)
+    return (f"{'✅' if not problems else '⚠️'} {name} {result}\n"
+            f"کاربران: {counts[0]} · ربات‌ها: {counts[1]} · ردیف دفترکل: {counts[2]}")
+
+
+def errors_view(page):
+    total = val("SELECT COUNT(*) FROM errors")
+    rows = b.STORE.q("SELECT * FROM errors ORDER BY id DESC LIMIT ? OFFSET ?", PAGE, page * PAGE)
+    lines = [f"E{r['id']} · {stamp(r['created_at'])} · {CATEGORIES.get(r['category'], r['category'])} · "
+             f"{r['kind']} · {r['place']} · ربات {r['bot_id']}" + (f" · دانلود #{r['job_id']}" if r["job_id"] else "")
+             for r in rows]
+    return (f"🧯 خطاها: {total}\n" + ("\n".join(lines) or "خطایی ثبت نشده."),
+            nav("p:secerr", page, total) + [back("p:sec")])
 
 
 def settings_view(page):
@@ -325,6 +398,7 @@ NEEDS = {"dash": "reports.view", "bots": ("bots.view", "bots.manage"), "bot": ("
          "bk": "system.backup", "bky": "system.backup", "find": "users.view", "job": "downloads.manage", "ud": "users.view",
          "act": "users.view", "note": "users.note", "msg": "broadcast.send",
          "q": "plans.manage", "cpl": "plans.manage", "cp": "plans.manage", "cpy": "plans.manage"}
+OWNER_ONLY = {"sec", "secint", "secrt", "secerr"}
 
 
 @b.need()
@@ -334,7 +408,9 @@ async def on_panel(update, ctx):
     actor = update.effective_user.id
     needs = NEEDS.get(action, ())
     needs = (needs,) if isinstance(needs, str) else needs
-    if action != "help" and not any(b.can(actor, p) for p in needs):
+    allowed = (actor == b.rs.OWNER_ID if action in OWNER_ONLY
+               else action == "help" or any(b.can(actor, p) for p in needs))
+    if not allowed:
         return await q.answer("مجوز این کار را نداری.", show_alert=True)
     try:
         if action == "help":
@@ -383,6 +459,16 @@ async def on_panel(update, ctx):
             view = expenses_view(actor, 0)
         elif action == "res":
             view = resources_view()
+        elif action == "sec":
+            view = security_view()
+        elif action == "secint":
+            view = integrity_view()
+            b.STORE.audit(actor, "integrity_check")
+        elif action == "secrt":
+            view = (f"♻️ بازیابی آزمایشی\n{restore_drill()}", [back("p:sec")])
+            b.STORE.audit(actor, "restore_drill")
+        elif action == "secerr":
+            view = errors_view(max(0, int(args[0])))
         elif action == "set":
             view = settings_view(max(0, int(args[0])))
         elif action == "sv":

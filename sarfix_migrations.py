@@ -168,7 +168,19 @@ CREATE TABLE broadcast_files (broadcast_id INTEGER NOT NULL, bot_id INTEGER NOT 
     "CREATE TRIGGER tickets_tenant_update BEFORE UPDATE OF bot_id ON tickets WHEN NEW.bot_id != OLD.bot_id "
     "BEGIN SELECT RAISE(ABORT, 'tenant is immutable'); END;\n")
 
-MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8]
+# امنیت و کیفیت: تعلیق موقت و ثبت خطا. فقط ستون و جدول تازه.
+# کد نسخه‌ی قبل ستون until را نمی‌خواند؛ در بازگشت، کاربر تعلیق‌شده مسدود می‌ماند (به سمت بسته).
+V9 = """
+ALTER TABLE blocks ADD COLUMN until INTEGER;
+CREATE TABLE errors (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, kind TEXT NOT NULL,
+  place TEXT NOT NULL, bot_id INTEGER NOT NULL DEFAULT 0, job_id INTEGER, created_at INTEGER NOT NULL);
+""" + (
+    "CREATE TRIGGER errors_tenant_insert BEFORE INSERT ON errors WHEN NEW.bot_id != 0 AND NOT EXISTS "
+    "(SELECT 1 FROM bots WHERE id = NEW.bot_id) BEGIN SELECT RAISE(ABORT, 'unknown tenant'); END;\n"
+    "CREATE TRIGGER errors_tenant_update BEFORE UPDATE OF bot_id ON errors WHEN NEW.bot_id != OLD.bot_id "
+    "BEGIN SELECT RAISE(ABORT, 'tenant is immutable'); END;\n")
+
+MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9]
 
 
 def _has_data(db):

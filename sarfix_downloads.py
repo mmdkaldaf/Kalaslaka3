@@ -148,11 +148,15 @@ async def execute(job_id):
     except asyncio.CancelledError:
         raise  # وضعیت را cancel() ثبت کرده؛ در خاموش‌شدن سرویس، کار در صف می‌ماند
     except Exception as e:
+        code = None
         if not isinstance(e, (core.UserError, rs.NoAccess, ChannelPrivateError, UsernameNotOccupiedError,
                               UsernameInvalidError)):
-            log.error("download job %s failed: %s", job_id, type(e).__name__, exc_info=True)
+            code = b.record_error(e, "دانلود", store.job(job_id)["bot_id"], job_id)
+            log.error("download job %s failed (%s): %s", job_id, code, type(e).__name__, exc_info=True)
         text = error_text(e)
         store.finish_job(job_id, "failed", error=text)
+        if code:
+            text += f"\nکد پیگیری: {code}"
         await say(job_id, f"❌ {text}", Markup([[Btn("🔁 تلاش دوباره", callback_data=f"dl:retry:{job_id}")]]))
         job = store.job(job_id)
         await b.alert("download_error", job["bot_id"], job["user_id"], f"⛔ دانلود #{job_id} ناموفق ماند.")

@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """SARFIX — رابط تلگرام: ربات مادر، ربات‌های فرزند، مدیریت، صف پیام همگانی و پشتیبان‌گیری."""
-import os, re, time, shutil, asyncio, logging
+import os, re, time, shutil, sqlite3, asyncio, logging
 from aiohttp import web
 from telegram import Bot, Update, InlineKeyboardButton as Btn, InlineKeyboardMarkup, ReplyKeyboardMarkup
-from telegram.error import RetryAfter, TelegramError
+from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
+from telethon.errors import RPCError
 from telegram.ext import (ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler,
                           ContextTypes, filters)
 
@@ -17,11 +18,14 @@ log = logging.getLogger("sarfix.bots")
 CFG, STORE = app_core.CFG, app_core.STORE
 UserError = core.UserError
 TOKEN_RE = re.compile(r"\d{6,}:[A-Za-z0-9_-]{30,}")
+LINK_RE = re.compile(r"/d/[A-Za-z0-9_.-]{20,}")
+LONG_SECRET_RE = re.compile(r"[A-Za-z0-9_+=-]{120,}")  # سشن Reader و متن‌های رمزشده
 BACKUP_DIR = os.path.join(CFG.data, "backups")
 
 CHILDREN = {}   # bot_id -> Application
 RUNNING = {}    # job_id -> (bot_id, user_id, task)
 _hits = {}
+_pruned = [0.0]
 
 DOWNLOAD, SUB, WALLET, INVITE, AGENCY, HISTORY, HELP, SUPPORT, MYBOTS, MANAGE = (
     "⬇️ دانلود", "📦 اشتراک من", "💰 کیف پول", "🎁 دعوت دوستان", "🤝 نمایندگی", "🕘 تاریخچه",
@@ -30,10 +34,74 @@ ACCOUNT, PREFS = "👤 حساب من", "🔧 تنظیمات"
 
 
 class Redact(logging.Formatter):
-    """توکن رباتی که در متن خطاها بیاید پیش از نوشتن لاگ پنهان می‌شود."""
+    """توکن، کلید، سشن و لینک دانلودی که در متن خطاها بیاید پیش از نوشتن لاگ پنهان می‌شود."""
 
     def format(self, record):
-        return TOKEN_RE.sub("<token>", super().format(record))
+        text = super().format(record)
+        for secret in (rs.API_HASH, rs.KEY):
+            if secret and len(secret) >= 8:
+                text = text.replace(secret, "<secret>")
+        text = TOKEN_RE.sub("<token>", text)
+        text = LINK_RE.sub("/d/<link>", text)
+        return LONG_SECRET_RE.sub("<secret>", text)
+
+
+# ---------------- خطا ----------------
+def error_category(e):
+    if isinstance(e, BadRequest):  # زیرکلاس NetworkError است ولی خطای درخواست ماست
+        return "telegram"
+    if isinstance(e, (NetworkError, ConnectionError, TimeoutError, asyncio.TimeoutError)):
+        return "network"
+    if isinstance(e, TelegramError):
+        return "telegram"
+    if isinstance(e, (rs.NoAccess, RPCError)):
+        return "reader"
+    if isinstance(e, sqlite3.Error):
+        return "database"
+    if isinstance(e, OSError):
+        return "storage"
+    return "internal"
+
+
+def record_error(e, place, bot_id=0, job_id=None):
+    """ثبت خطا و برگرداندن کد پیگیری؛ خودش هرگز خطا نمی‌دهد."""
+    try:
+        return STORE.log_error(error_category(e), type(e).__name__, place, bot_id, job_id)
+    except Exception as failure:
+        log.error("could not record error: %s", type(failure).__name__)
+        return "E?"
+
+
+def place_of(update):
+    if not isinstance(update, Update):
+        return "پس‌زمینه"
+    if update.callback_query:
+        return "دکمه " + ":".join((update.callback_query.data or "").split(":")[:2])[:30]
+    message = update.effective_message
+    text = message.text if message else None
+    return text.split()[0][:30] if text and text.startswith("/") else "پیام"
+
+
+async def on_error(update, ctx):
+    """خطای پیش‌بینی‌نشده: ثبت با کد پیگیری و خبر دادن به کاربر (دکمه بی‌پاسخ نمی‌ماند)."""
+    e = ctx.error
+    if not isinstance(update, Update) and isinstance(e, NetworkError):
+        return  # قطعی دریافت Update را خود کتابخانه دوباره امتحان می‌کند
+    place = place_of(update)
+    code = record_error(e, place, tenant(ctx))
+    log.error("error %s in %s: %s", code, place, type(e).__name__, exc_info=e)
+    if not isinstance(update, Update):
+        return
+    if update.callback_query:
+        try:
+            await update.callback_query.answer()
+        except TelegramError:
+            pass
+    if update.effective_chat and update.effective_chat.type == "private":
+        try:
+            await update.effective_chat.send_message(f"❌ مشکلی پیش آمد. کد پیگیری: {code}")
+        except TelegramError:
+            pass
 
 
 # ---------------- ابزارها ----------------
@@ -48,6 +116,10 @@ def is_open(uid):
 
 def rate_ok(key, now=None):
     now = now or time.time()
+    if now - _pruned[0] >= 60:  # کاربرانی که یک دقیقه درخواستی نداشته‌اند از حافظه پاک می‌شوند
+        _pruned[0] = now
+        for old in [k for k, v in _hits.items() if not v or now - v[-1] >= 60]:
+            del _hits[old]
     recent = [t for t in _hits.get(key, []) if now - t < 60]
     ok = len(recent) < int(STORE.setting("rate_per_minute"))
     _hits[key] = recent + [now] if ok else recent
@@ -65,6 +137,9 @@ def is_staff(uid):
 def admit(bot_id, uid):
     """دلیل رد، یا None."""
     if STORE.is_blocked(bot_id, uid):
+        until = STORE.suspended_until(bot_id, uid)
+        if until:
+            return f"حساب تو تا {time.strftime('%Y-%m-%d %H:%M', time.gmtime(until))} UTC تعلیق شده است."
         return "دسترسی تو مسدود شده است."
     staff = bot_id == 0 and is_staff(uid)  # مدیران در ربات مادر حتی وقتی برای عموم بسته است
     if not staff and not is_open(uid):
@@ -92,7 +167,7 @@ def handler(fn):
             return await fn(update, ctx)
         except UserError as e:
             await update.effective_chat.send_message(f"❌ {e}")
-        except (ValueError, IndexError):
+        except (ValueError, IndexError, OverflowError):
             await update.effective_chat.send_message("دستور نادرست است؛ /help")
     return wrapped
 
@@ -312,7 +387,8 @@ async def on_report(update, ctx):
     lid, uid = int(q.data.split(":")[1]), update.effective_user.id
     if not STORE.one("SELECT 1 FROM links WHERE id = ? AND bot_id = ? AND user_id = ?", lid, tenant(ctx), uid):
         return await q.answer("لینک پیدا نشد.")
-    STORE.add_report(lid, uid)
+    if not STORE.add_report_once(lid, uid):
+        return await q.answer("این لینک را قبلاً گزارش کرده‌ای.", show_alert=True)
     await q.answer("گزارشت ثبت شد؛ بررسی می‌شود.", show_alert=True)
     await notify_staff("downloads.manage", f"🚩 گزارش لینک #{lid} از کاربر {uid}\nحذف: /revoke {lid}")
 
@@ -583,7 +659,8 @@ async def allbots(update, ctx):
 
 
 async def set_ban(actor, bot_id, value):
-    STORE.db.execute("UPDATE bots SET banned = ? WHERE id = ?", (value, bot_id))
+    if not STORE.db.execute("UPDATE bots SET banned = ? WHERE id = ?", (value, bot_id)).rowcount:
+        raise UserError("ربات پیدا نشد.")
     STORE.audit(actor, "ban", f"{bot_id}={value}")
     await (stop_child(bot_id) if value else start_child(bot_id))
 
@@ -596,12 +673,12 @@ def ban(value):
     return fn
 
 
-def set_block(actor, user_id, value):
-    """مالک مسدود نمی‌شود؛ مدیر دیگر را فقط مالک مسدود یا آزاد می‌کند."""
+def set_block(actor, user_id, value, until=None):
+    """مالک مسدود نمی‌شود؛ مدیر دیگر را فقط مالک مسدود یا آزاد می‌کند. until = تعلیق موقت."""
     if user_id == rs.OWNER_ID or (actor != rs.OWNER_ID and STORE.admin_row(user_id)):
         raise UserError("این حساب را نمی‌توانی مسدود یا آزاد کنی.")
-    STORE.block(user_id, blocked=value)
-    STORE.audit(actor, "block", f"{user_id}={value}")
+    STORE.block(user_id, blocked=value, until=until)
+    STORE.audit(actor, "suspend" if until else "block", f"{user_id}={until or value}")
 
 
 def block(value):
@@ -682,12 +759,28 @@ def backup():
     return STORE.backup(BACKUP_DIR, extra_files=(rs.FILE,))
 
 
+def latest_backup():
+    """(مسیر، زمان) تازه‌ترین پشتیبان دیتابیس، یا None."""
+    try:
+        names = [n for n in os.listdir(BACKUP_DIR) if n.startswith("sarfix-") and n.endswith(".db")]
+        path = os.path.join(BACKUP_DIR, max(names))
+        return path, os.path.getmtime(path)
+    except (OSError, ValueError):
+        return None
+
+
+async def backup_once():
+    try:
+        backup()
+    except Exception as e:
+        log.exception("backup failed")
+        code = record_error(e, "پشتیبان‌گیری خودکار")
+        await notify(0, rs.OWNER_ID, f"⚠️ پشتیبان‌گیری خودکار ناموفق بود. کد پیگیری: {code}")
+
+
 async def backup_loop():
     while True:
-        try:
-            backup()
-        except Exception:
-            log.exception("backup failed")
+        await backup_once()
         await asyncio.sleep(86400)
 
 
@@ -749,6 +842,7 @@ def add_handlers(application, bot_id):
                         (r"^rep:", on_report), (r"^dl:", downloads.on_download), (r"^tog:", toggle_bot),
                         (r"^acc:", users.on_account), (r"^adm:", users.on_admin)):
         application.add_handler(CallbackQueryHandler(fn, pattern=pattern))
+    application.add_error_handler(on_error)
     for label, fn in buttons.items():
         application.add_handler(MessageHandler(filters.Text([label]) & priv, fn))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & priv, on_link))
