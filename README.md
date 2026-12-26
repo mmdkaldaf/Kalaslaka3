@@ -17,6 +17,8 @@ SQLite و فایل‌ها روی Volume مسیر `/data`، وب‌سرور aioht
 | `sarfix_roles.py` | نقش‌ها و مجوزها |
 | `sarfix_settings.py` | تعریف و اعتبارسنجی تنظیمات |
 | `sarfix_core.py` | تحلیل لینک، توکن دانلود، سهمیه‌ی رایگان |
+| `sarfix_deploy.py` | بررسی متغیرها، `--check`، ناظر کارهای پس‌زمینه، آمادگی سرویس |
+| `smoke_test.py` | تست فقط‌خواندنی سرویس Deploy‌شده |
 | `reader_setup_bot.py` | ثبت و استفاده از Reader |
 
 ## متغیرهای محیطی
@@ -33,6 +35,8 @@ SQLite و فایل‌ها روی Volume مسیر `/data`، وب‌سرور aioht
 1. متغیرها را تنظیم و سرویس را Deploy کنید. وابستگی‌ها در `requirements.txt` است.
 2. در ربات مادر `/addreader` و سپس `/readers`.
 3. پلتفرم تا وقتی `/set open_public 1` نزنید برای عموم بسته است.
+
+استقرار، تنظیم‌های Railway و بررسی پس از Deploy: `docs/DEPLOY.md`.
 
 ## دستورهای کاربر
 
@@ -133,7 +137,7 @@ SQLite و فایل‌ها روی Volume مسیر `/data`، وب‌سرور aioht
 
 ```
 pip install -r requirements.txt
-for t in test_core test_app test_platform test_security; do python $t.py; done
+for t in test_core test_app test_platform test_security test_deploy; do python $t.py; done
 ```
 
 تست‌ها Bot API و Reader ساختگی دارند و جای آزمایش واقعی در تلگرام را نمی‌گیرند.

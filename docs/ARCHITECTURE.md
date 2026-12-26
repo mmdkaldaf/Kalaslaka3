@@ -22,6 +22,7 @@
 | `sarfix_migrations.py` | ساختار دیتابیس، Migration، پشتیبان پیش از آن |
 | `sarfix_settings.py` | تعریف و اعتبارسنجی تنظیمات |
 | `sarfix_core.py` | تحلیل لینک، توکن، دسترسی، مخزن لینک و سهمیه رایگان |
+| `sarfix_deploy.py` | بررسی متغیرها، ناظر کارهای پس‌زمینه و آمادگی سرویس |
 | `reader_setup_bot.py` | اتصال و نگهداری Reader (`/data/readers.json`) |
 
 وابستگی: `bots → app → platform → migrations, settings, roles → core`. `users` و `downloads` ابزارهایشان را از `bots` می‌گیرند.

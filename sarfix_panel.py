@@ -1,15 +1,18 @@
 # -*- coding: utf-8 -*-
 """SARFIX — پنل مدیریت (p:): داشبورد، ربات‌ها، کانال‌ها، گزارش‌ها، هزینه‌ها، تنظیمات، منابع و عملیات کاربر.
 فقط ربات مادر. مجوز هر دکمه و هر ورودی متنی دوباره در سرور بررسی می‌شود."""
-import os, json, shutil, sqlite3, tempfile, time
+import os, json, shutil, sqlite3, tempfile, time, asyncio
+from aiohttp import ClientError, ClientSession, ClientTimeout
 from telegram import InlineKeyboardButton as Btn
 from telegram.error import TelegramError
 
 import reader_setup_bot as rs
 import sarfix_bots as b
 import sarfix_core as core
+import sarfix_deploy as deploy
 import sarfix_downloads as dl
 import sarfix_finance as fin
+import sarfix_migrations as migrations
 import sarfix_platform as platform
 import sarfix_settings as conf
 
@@ -56,7 +59,7 @@ def home_buttons(uid):
         (may("reports.view"), "🚦 منابع و سلامت", "p:res"),
         (may("settings.manage"), "⚙️ تنظیمات", "p:set:0"),
         (owner, "🛡 مدیران و مجوزها", "adm:staff"),
-        (owner, "🔒 امنیت", "p:sec"),
+        (owner, "🔒 امنیت", "p:sec"), (owner, "🚀 استقرار", "p:dep"),
         (may("audit.view"), "🧾 گزارش عملیات", "adm:audit:0"),
         (may("system.backup"), "💾 پشتیبان‌گیری", "p:bk"),
         (True, "📖 دستورهای متنی", "p:help"),
@@ -249,6 +252,49 @@ def resources_view():
     return "\n".join(lines), [[Btn("🔄 تازه‌سازی", callback_data="p:res")], HOME]
 
 
+# ---------------- استقرار (فقط مالک) ----------------
+WORKERS = {"cleanup": "پاکسازی", "backup": "پشتیبان روزانه", "broadcast": "پیام همگانی", "notices": "اعلان‌ها"}
+
+
+def deploy_view():
+    _, warnings = deploy.check_env(os.environ)
+    supervisor = deploy.STATE["supervisor"]
+    workers = supervisor.status() if supervisor else {}
+    path = b.STORE.one("PRAGMA database_list")["file"]
+    folder, name = os.path.split(path)
+    copies = sorted((n for n in os.listdir(folder or ".") if n.startswith(name + ".before-v")
+                     and not n.endswith(".tmp")), key=lambda n: int(n.rsplit("v", 1)[1]))
+    active = val("SELECT COUNT(*) FROM bots WHERE active = 1 AND banned = 0")
+    lines = ["🚀 استقرار",
+             f"نسخه‌ی کد: {os.environ.get('RAILWAY_GIT_COMMIT_SHA', '')[:7] or '—'}",
+             f"نسخه‌ی دیتابیس: {b.STORE.one('PRAGMA user_version')[0]} از {len(migrations.MIGRATIONS)}",
+             f"پشتیبان پیش از Migration: {copies[-1] if copies else '—'}",
+             f"ربات مادر: {'❌ وصل نیست' if deploy.not_ready() else '✅'}",
+             f"ربات‌های فرزند در حال اجرا: {len(b.CHILDREN) - (0 in b.CHILDREN)} از {active}",
+             "کارهای پس‌زمینه:" if workers else "کارهای پس‌زمینه: اجرا نشده‌اند"]
+    lines += [f"  {'✅' if alive else '❌'} {WORKERS.get(key, key)}" + (f" · راه‌اندازی دوباره {n}" if n else "")
+              for key, (alive, n) in workers.items()]
+    lines += [f"⚠️ {text}" for text in warnings] or ["متغیرهای محیطی: ✅"]
+    return "\n".join(lines), [[Btn("🌐 آزمایش آدرس عمومی", callback_data="p:depurl")],
+                              [Btn("🔄 تازه‌سازی", callback_data="p:dep")], HOME]
+
+
+async def public_check():
+    """همان درخواستی که کاربر برای باز کردن لینک می‌فرستد: از آدرس عمومی، نه از localhost."""
+    url = b.CFG.base_url
+    if not url:
+        return "⚠️ PUBLIC_BASE_URL تعریف نشده."
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=10)) as session:
+            async with session.get(url + "/", allow_redirects=False) as response:
+                status, body = response.status, (await response.content.read(64)).decode("utf-8", "replace")
+    except (ClientError, asyncio.TimeoutError, ValueError) as e:
+        return f"⚠️ {url} باز نشد ({type(e).__name__})."
+    if status == 200 and body == "SARFIX ok":
+        return f"✅ {url} به این سرویس می‌رسد."
+    return f"⚠️ {url} پاسخ {status} داد و SARFIX سالم نیست."
+
+
 # ---------------- امنیت (فقط مالک) ----------------
 CATEGORIES = {"telegram": "تلگرام", "reader": "Reader", "database": "دیتابیس", "storage": "فایل و دیسک",
               "network": "شبکه", "internal": "داخلی"}
@@ -398,7 +444,7 @@ NEEDS = {"dash": "reports.view", "bots": ("bots.view", "bots.manage"), "bot": ("
          "bk": "system.backup", "bky": "system.backup", "find": "users.view", "job": "downloads.manage", "ud": "users.view",
          "act": "users.view", "note": "users.note", "msg": "broadcast.send",
          "q": "plans.manage", "cpl": "plans.manage", "cp": "plans.manage", "cpy": "plans.manage"}
-OWNER_ONLY = {"sec", "secint", "secrt", "secerr"}
+OWNER_ONLY = {"sec", "secint", "secrt", "secerr", "dep", "depurl"}
 
 
 @b.need()
@@ -459,6 +505,11 @@ async def on_panel(update, ctx):
             view = expenses_view(actor, 0)
         elif action == "res":
             view = resources_view()
+        elif action == "dep":
+            view = deploy_view()
+        elif action == "depurl":
+            await q.answer("در حال بررسی...")
+            view = (f"🌐 آزمایش آدرس عمومی\n{await public_check()}", [back("p:dep")])
         elif action == "sec":
             view = security_view()
         elif action == "secint":

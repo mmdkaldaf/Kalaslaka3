@@ -4,7 +4,9 @@
 قانون‌ها: Migrationها فقط افزایشی‌اند (ستون/جدول/Trigger تازه) تا کد نسخه‌ی قبل روی دیتابیس تازه هم کار کند
 و بازگشت = Deploy قبلی. هر نسخه در یک تراکنش اجرا می‌شود و پیش از آن، از دیتابیسِ دارای داده نسخه‌ی
 پشتیبانِ بررسی‌شده گرفته می‌شود. اگر پشتیبان سالم نباشد هیچ تغییری اعمال نمی‌شود."""
-import os, sqlite3
+import logging, os, sqlite3
+
+log = logging.getLogger("sarfix.migrations")
 
 V1 = """
 ALTER TABLE links ADD COLUMN bot_id INTEGER NOT NULL DEFAULT 0;
@@ -209,9 +211,14 @@ def migrate(db, path):
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version < len(MIGRATIONS) and path != ":memory:" and _has_data(db):
         verified_copy(db, f"{path}.before-v{len(MIGRATIONS)}")
+        log.info("database backup before migration: %s.before-v%s", os.path.basename(path), len(MIGRATIONS))
+    if version > len(MIGRATIONS):  # بازگشت به کد قدیمی‌تر؛ Migrationها افزایشی‌اند
+        log.warning("database version %s is newer than this code (%s)", version, len(MIGRATIONS))
     for number, script in enumerate(MIGRATIONS[version:], version + 1):
         try:
             db.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {number};\nCOMMIT;")
+            if path != ":memory:":
+                log.info("database migrated to version %s", number)
         except Exception:
             if db.in_transaction:
                 db.execute("ROLLBACK")

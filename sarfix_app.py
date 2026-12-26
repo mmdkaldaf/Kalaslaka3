@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """SARFIX v0 — ربات مادر: لینک پیام تلگرام ← فایل با Reader ← لینک مستقیم موقت.
-اجرا: python sarfix_app.py   (جایگزین reader_setup_bot.py؛ دستورهای مالک آن را هم دارد)
+اجرا: python sarfix_app.py  (با --check فقط متغیرها و Migration روی کپی بررسی می‌شود)
+(جایگزین reader_setup_bot.py؛ دستورهای مالک آن را هم دارد)
 هندلرهای ربات (مادر و فرزند) در sarfix_bots.py و قواعد داده در sarfix_platform.py است.
 متغیرهای لازم: BOT_TOKEN OWNER_ID API_ID API_HASH TOKEN_ENCRYPTION_KEY PUBLIC_BASE_URL
 اختیاری: OPEN_TO_PUBLIC=1  ALLOWED_IDS=1,2  FREE_DAILY_BYTES  MAX_FILE_BYTES  PUBLIC_TTL_HOURS ..."""
@@ -9,6 +10,11 @@ from contextlib import asynccontextmanager
 from urllib.parse import quote
 from aiohttp import web
 from telethon.errors import ChannelPrivateError, FloodWaitError
+
+import sarfix_deploy as deploy
+
+if __name__ == "__main__":  # پیش از خواندن تنظیمات و بازشدن دیتابیس
+    deploy.guard(sys.argv[1:])
 
 import reader_setup_bot as rs
 import sarfix_core as core
@@ -291,6 +297,11 @@ async def health(request):
     except Exception as e:
         log.error("health check failed: %s", type(e).__name__)
         return web.Response(status=503, text="SARFIX database error")
+    reason = deploy.not_ready()
+    if reason:  # Railway نسخه‌ای را که ربات مادرش وصل نیست فعال نمی‌کند
+        return web.Response(status=503, text=f"SARFIX {reason}")
+    if not os.access(CFG.data, os.W_OK):
+        return web.Response(status=503, text="SARFIX storage error")
     return web.Response(text="SARFIX ok")
 
 
