@@ -513,8 +513,7 @@ async def botname_cmd(update, ctx):
 # ---------------- مدیریت مرکزی ----------------
 # (مجوز لازم، متن راهنما)
 ADMIN_HELP = (
-    ("plans.manage", "/plans_admin · /addplan کد عنوان\n/setplan کد فیلد مقدار  "
-                     "(title gb days price max_downloads max_file_mb concurrency active؛ مقدار - یعنی خالی)\n"
+    ("plans.manage", "/plans_admin فهرست پلن‌ها\n/addplan کد عنوان — ساخت پلن (ویرایش از «مالی و اشتراک ← پلن‌ها»)\n"
                      "/discount کد درصد تعداد"),
     ("finance.refund", "/refund شماره‌ی‌خرید"),
     ("finance.view", "/pending"),
@@ -526,7 +525,7 @@ ADMIN_HELP = (
     ("users.note", "/note شماره‌ربات کاربر متن"),
     ("users.block", "/block کاربر · /unblock کاربر"),
     ("downloads.manage", "/revoke لینک · دکمه‌ی «📥 دانلودها»"),
-    ("settings.manage", "/set کلید مقدار (بدون مقدار = پیش‌فرض) · /settings · /setlog"),
+    ("settings.manage", "/settings دیدن تنظیمات · /setlog تاریخچه (تغییر از دکمه‌ی «⚙️ تنظیمات»)"),
     ("broadcast.send", "/broadcast مقصد [+دقیقه] متن"),
     ("system.backup", "/backup"),
 )
@@ -550,11 +549,14 @@ async def admin_cmd(update, ctx):
 
 @need("plans.manage")
 async def plans_admin(update, ctx):
+    def line(p):
+        gb = f"{p['volume_bytes'] / 1024 ** 3:g} گیگ" if p["volume_bytes"] else "بدون حجم"
+        days = f"{p['days']} روز" if p["days"] else "بدون مدت"
+        price = money(p["price"]) if p["price"] is not None else "بدون قیمت"
+        return f"{p['code']} «{p['title']}» — {'✅ روشن' if p['active'] else '❌ خاموش'}\n{gb} · {days} · {price}"
+
     await update.message.reply_text("\n\n".join(
-        f"{p['code']} «{p['title']}» active={p['active']}\ngb={p['volume_bytes'] and p['volume_bytes'] / 1024**3} "
-        f"days={p['days']} price={p['price']} max_downloads={p['max_downloads']} "
-        f"max_file_mb={p['max_file_bytes'] and p['max_file_bytes'] // 1024**2} concurrency={p['concurrency']}"
-        for p in STORE.q("SELECT * FROM plans WHERE deleted = 0 ORDER BY id")))
+        line(p) for p in STORE.q("SELECT * FROM plans WHERE deleted = 0 ORDER BY id")) or "پلنی نیست.")
 
 
 @need("plans.manage")
@@ -661,7 +663,8 @@ async def grants_cmd(update, ctx):
 @need("bots.view")
 async def allbots(update, ctx):
     await update.message.reply_text("\n".join(
-        f"#{b['id']} @{b['username']} مالک {b['owner_id']} active={b['active']} banned={b['banned']}"
+        f"#{b['id']} @{b['username']} · مالک {b['owner_id']} · "
+        f"{'مسدود' if b['banned'] else 'فعال' if b['active'] else 'خاموش'}"
         for b in STORE.q("SELECT * FROM bots")) or "رباتی نیست.")
 
 
@@ -724,22 +727,17 @@ async def settings_cmd(update, ctx):
 
 @need("settings.manage")
 async def setlog_cmd(update, ctx):
-    rows = STORE.q("SELECT * FROM settings_log ORDER BY id DESC LIMIT 15")
-    await update.message.reply_text("\n".join(
-        f"{time.strftime('%m-%d %H:%M', time.gmtime(r['created_at']))} UTC · {r['key']}: "
-        f"{(r['old_value'] or 'پیش‌فرض')[:40]} ← {(r['new_value'] or 'پیش‌فرض')[:40]} · {r['actor']}"
-        for r in rows) or "تغییری ثبت نشده.")
+    import sarfix_panel as panel
+    await update.message.reply_text(panel.settings_log()[0])
 
 
 def settings_text():
+    import sarfix_panel as panel
     lines = []
-    for key, spec in conf.SPECS.items():
-        value = STORE.setting(key)
-        if spec.env:
-            default = getattr(CFG, spec.env) / spec.unit
-            value = f"{value or f'{default:g}'}{'' if value else ' (پیش‌فرض)'} [{spec.low} تا {spec.high}]"
-        lines.append(f"{key} = {value[:200]}\n  {spec.description}")
-    return "\n".join(lines)[:4000]
+    for title, keys in conf.GROUPS:
+        lines.append(title)
+        lines += [f"  {conf.SPECS[k].title}: {panel.shown(k)[:100]}" for k in keys]
+    return "\n".join(lines + ["", "برای تغییر: /admin ← ⚙️ تنظیمات"])[:4000]
 
 
 @need("broadcast.send")

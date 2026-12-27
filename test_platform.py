@@ -719,7 +719,7 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
                 before = len(FakeTelegram.calls)
                 text, more = await self.press(self.mother, 1, data)
                 self.assertIn("answerCallbackQuery", [n for _, n, _ in FakeTelegram.calls[before:]], data)
-                self.assertNotIn("❌", text, data)
+                self.assertNotIn("❌", text.replace("❌ خاموش", ""), data)  # «خاموش» خطا نیست
                 self.assertNotIn("دستور نادرست", text, data)
                 queue += more
                 await self.settle()
@@ -752,8 +752,8 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn("✅", await self.say(self.mother, 1, "/set max_file_mb 50"))
         self.assertIn("بازه", await self.say(self.mother, 1, "/set max_file_mb 999999"))
         self.assertEqual(await self.say(self.mother, 5, "/set max_file_mb 1"), "")
-        self.assertIn("max_file_mb = 50 [1 تا 4096]", await self.say(self.mother, 1, "/settings"))
-        self.assertIn("max_file_mb: پیش‌فرض ← 50 · 1", await self.say(self.mother, 1, "/setlog"))
+        self.assertIn("سقف حجم هر فایل (مگابایت): 50", await self.say(self.mother, 1, "/settings"))
+        self.assertIn("سقف حجم هر فایل (مگابایت): پیش‌فرض ← 50 · 1", await self.say(self.mother, 1, "/setlog"))
         self.assertEqual(await self.say(self.mother, 5, "/setlog"), "")
 
     def seed_downloads(self, uid):
@@ -953,7 +953,7 @@ class FinanceFlow(BotFlow):
                     continue
                 seen.add(data)
                 text, more = await self.press(self.mother, uid, data)
-                self.assertNotIn("❌", text, data)
+                self.assertNotIn("❌", text.replace("❌ خاموش", ""), data)  # «خاموش» خطا نیست
                 self.assertTrue(text, data)
                 self.assertTrue(all(len(d.encode()) <= 64 for d in more), data)
                 queue += more
@@ -1127,7 +1127,7 @@ class GrowthFlow(BotFlow):
                     continue
                 seen.add(data)
                 text, more = await self.press(self.mother, uid, data)
-                self.assertNotIn("❌", text, data)
+                self.assertNotIn("❌", text.replace("❌ خاموش", ""), data)  # «خاموش» خطا نیست
                 self.assertTrue(text, data)
                 self.assertTrue(all(len(d.encode()) <= 64 for d in more), data)
                 queue += more
@@ -1239,7 +1239,7 @@ class PanelFlow(BotFlow):
             seen.add(data)
             text, more = await self.press(self.mother, 1, data)
             self.assertTrue(text, data)
-            self.assertNotIn("❌", text, data)
+            self.assertNotIn("❌", text.replace("❌ خاموش", ""), data)  # «خاموش» خطا نیست
             self.assertTrue(all(len(d.encode()) <= 64 for d in more), data)
             queue += more
         self.assertTrue({"p:dash", "p:rep:fin:365", "p:rep:tech:1", "p:cpl:%d" % sid, "p:slog"} <= seen)
@@ -1686,7 +1686,7 @@ class SupportFlow(BotFlow):
                 seen.add(data)
                 text, more = await self.press(self.mother, uid, data)
                 self.assertTrue(text, data)
-                self.assertNotIn("❌", text, data)
+                self.assertNotIn("❌", text.replace("❌ خاموش", ""), data)  # «خاموش» خطا نیست
                 self.assertTrue(all(len(d.encode()) <= 64 for d in more), data)
                 queue += more
 

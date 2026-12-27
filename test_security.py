@@ -187,7 +187,8 @@ class SecurityPage(Flow):
         _, buttons = await self.press(self.mother, 1, "adm:home")
         self.assertIn("p:sec", buttons)
         text, buttons = await self.press(self.mother, 1, "p:sec")
-        self.assertIn("TOKEN_ENCRYPTION_KEY", text)
+        self.assertIn("کلید رمزنگاری", text)
+        self.assertNotIn("TOKEN_ENCRYPTION_KEY", text)
         for secret in (rs.KEY, rs.BOT_TOKEN):
             self.assertNotIn(secret, text)
         self.assertEqual({d for d in buttons if d.startswith("p:sec")}, {"p:secint", "p:secrt", "p:secerr:0", "p:sec"})

@@ -17,7 +17,7 @@ KINDS = {"topup": "افزایش کیف پول", "purchase": "خرید اشترا
 STATUS = {"pending": "در انتظار", "approved": "تأیید شد", "rejected": "رد شد", "cancelled": "لغو شد",
           "paid": "پرداخت شد", "refunded": "بازپرداخت شد", "active": "فعال"}
 # مجوز لازم هر صفحه‌ی مدیر
-NEEDS = {**{a: "finance.view" for a in ("tq", "t", "wq", "w", "sales", "p", "report", "ux")},
+NEEDS = {"pc": "plans.manage", **{a: "finance.view" for a in ("tq", "t", "wq", "w", "sales", "p", "report", "ux")},
          **{a: "finance.approve" for a in ("tc", "ty", "wc", "wy", "adj", "adjy")},
          **{a: "finance.refund" for a in ("rf", "rfy")},
          **{a: "plans.manage" for a in ("plans", "pl", "pf", "pact", "pdel", "pdely", "pnew",
@@ -28,6 +28,18 @@ FIELDS = {"title": ("title", "عنوان", 1), "desc": ("description", "توضی
           "gb": ("volume_bytes", "حجم (گیگابایت)", 1024 ** 3), "count": ("max_downloads", "تعداد دانلود", 1),
           "file": ("max_file_bytes", "سقف هر فایل (مگابایت)", 1024 ** 2),
           "conc": ("concurrency", "دانلود هم‌زمان", 1), "sort": ("sort", "ترتیب نمایش", 1)}
+# (توضیح، مثال، قابل خالی‌کردن)
+FIELD_HELP = {
+    "title": ("نامی که کاربر می‌بیند.", "پلن طلایی", False),
+    "desc": ("توضیح کوتاه زیر نام پلن هنگام خرید.", "مناسب استفاده‌ی روزانه", True),
+    "price": ("قیمت فروش. بدون قیمت، پلن فروخته نمی‌شود.", "100000", True),
+    "days": ("اعتبار اشتراک از روز خرید.", "30", True),
+    "gb": ("حجم کل دانلود در مدت اشتراک.", "20", True),
+    "count": ("سقف تعداد دانلود؛ خالی یعنی نامحدود.", "100", True),
+    "file": ("بزرگ‌ترین فایلی که با این پلن دانلود می‌شود؛ خالی یعنی سقف عمومی.", "400", True),
+    "conc": ("چند دانلود هم‌زمان.", "2", False),
+    "sort": ("عدد کوچک‌تر بالاتر نشان داده می‌شود.", "1", False),
+}
 
 
 def number(text):
@@ -56,9 +68,9 @@ def ledger_lines(rows):
             + (" (درآمد)" if r["account"] == "earnings" else "") + f" · #{r['id']}" for r in rows]
 
 
-async def ask(update, ctx, state, text, cancel):
+async def ask(update, ctx, state, text, cancel, extra=()):
     ctx.user_data["ask"] = state
-    await show(update, text, [back(cancel, "انصراف")])
+    await show(update, text, [*extra, back(cancel, "✖️ انصراف")])
 
 
 # ---------------- خرید با تأیید ----------------
@@ -396,12 +408,26 @@ async def on_finance(update, ctx):
         elif action == "pl":
             view = plan_view(ints[0])
         elif action == "pnew":
-            return await ask(update, ctx, ("pnew",), "کد و عنوان پلن را بفرست. مثال: 5g پنج گیگابایت", "fin:plans")
+            return await ask(update, ctx, ("pnew",), "کد (حروف کوچک لاتین و عدد) و عنوان پلن را بفرست.\nمثال: 5g پنج گیگابایت", "fin:plans")
         elif action == "pf":
             p = live_plan(ints[0])
-            _, title, _ = FIELDS[args[1]]
+            field, title, unit = FIELDS[args[1]]
+            explain, example, optional = FIELD_HELP[args[1]]
+            value = p[field]
+            current = "خالی" if value is None or value == "" else f"{value / unit:g}" if unit > 1 else value
+            extra = ([Btn("🗑 خالی‌کردن", callback_data=f"fin:pc:{p['id']}:{args[1]}")],) \
+                if optional and current != "خالی" else ()
             return await ask(update, ctx, ("pf", p["id"], args[1]),
-                             f"مقدار تازه‌ی «{title}» برای {p['title']} را بفرست (- یعنی خالی).", f"fin:pl:{p['id']}")
+                             f"✏️ {title} · {p['title']}\n{explain}\n\nمقدار فعلی: {current}\nمثال: {example}\n\n"
+                             "مقدار تازه را بفرست.", f"fin:pl:{p['id']}", extra)
+        elif action == "pc":
+            p = live_plan(ints[0])
+            field = FIELDS[args[1]][0]
+            if not FIELD_HELP[args[1]][2]:
+                raise core.UserError("این فیلد مقدار لازم دارد.")
+            b.STORE.set_plan(p["code"], field, None)
+            b.STORE.audit(actor, "setplan", f"{p['code']} {field}=None")
+            view = plan_view(p["id"])
         elif action == "pact":
             p = live_plan(ints[0])
             b.STORE.set_plan(p["code"], "active", ints[1])

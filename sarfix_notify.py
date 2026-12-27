@@ -55,7 +55,7 @@ async def scan_loop():
 
 
 def view():
-    buttons = [[Btn(f"{'✅' if b.enabled(k) else '▫️'} {title}", callback_data=f"nt:set:{k}:{int(not b.enabled(k))}")]
+    buttons = [[Btn(f"{'✅ روشن' if b.enabled(k) else '❌ خاموش'} · {title}", callback_data=f"nt:set:{k}:{int(not b.enabled(k))}")]
                for k, (title, _) in conf.EVENTS.items()]
     return "🔔 اعلان‌ها (با لمس روشن یا خاموش می‌شود)", buttons + [fin.back("adm:home")]
 

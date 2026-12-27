@@ -4,6 +4,7 @@ import unittest
 import test_platform as base  # Bot API ساختگی
 import sarfix_bots as bots
 import sarfix_commands as cmds
+import sarfix_settings as conf
 import reader_setup_bot as rs
 
 
@@ -77,6 +78,50 @@ class Commands(UiFlow):
                 self.assertIn("مجوز", await self.say(self.mother, 50, f"/{name} 1 1 1"), name)
         for name, _ in cmds.OWNER:
             self.assertNotIn("✅", await self.say(self.mother, 50, f"/{name} 1"), name)
+
+
+class Panel(UiFlow):
+    async def test_setting_page_explains_and_switches_toggle(self):
+        text, buttons = await self.press(self.mother, 1, "p:st:referral_enabled")
+        self.assertIn("مقدار فعلی: ✅ روشن", text)
+        self.assertIn("مثال:", text)
+        self.assertTrue({"p:sw:referral_enabled:1", "p:sw:referral_enabled:0", "adm:home"} <= set(buttons))
+        text, buttons = await self.press(self.mother, 1, "p:sw:referral_enabled:0")
+        self.assertIn("مقدار فعلی: ❌ خاموش", text)
+        self.assertIn("p:sd:referral_enabled", buttons)
+        await self.press(self.mother, 1, "p:sd:referral_enabled")
+        self.assertEqual(self.s.setting("referral_enabled"), "1")
+
+    async def test_value_is_typed_on_the_page_and_cancel_forgets_it(self):
+        await self.press(self.mother, 1, "p:st:retry_count")
+        self.assertIn("بازه", await self.say(self.mother, 1, "99"))
+        self.assertIn("ذخیره شد", await self.say(self.mother, 1, "4"))
+        await self.press(self.mother, 1, "p:st:retry_count")
+        await self.press(self.mother, 1, "p:sg:1")  # انصراف
+        await self.say(self.mother, 1, "1")
+        self.assertEqual(self.s.setting("retry_count"), "4")
+
+    async def test_no_internal_names_in_panel(self):
+        """هیچ صفحه‌ی پنل نام کلید تنظیم، متغیر محیطی یا «- یعنی» ندارد."""
+        self.s.set_setting("retry_count", "3", 1)
+        self.s.audit(1, "set", "retry_count")
+        names = list(conf.SPECS) + ["TOKEN_ENCRYPTION_KEY", "PUBLIC_BASE_URL", "- یعنی", "max_file_mb"]
+        seen, queue, everything = set(), ["adm:home"], []
+        while queue:
+            data = queue.pop()
+            if data in seen or not data.startswith(("adm:home", "p:", "gr:", "nt:home", "fin:", "adm:audit")) \
+                    or data.startswith(("p:sd", "p:sw", "p:depurl")) \
+                    or data.split(":")[1].endswith("y"):  # تأییدهای حذف و مانند آن
+                continue
+            seen.add(data)
+            text, more = await self.press(self.mother, 1, data)
+            everything.append(text)
+            queue += more
+            if data != "adm:home":
+                self.assertIn("adm:home", more, data)
+        for name in names:
+            self.assertFalse([t for t in everything if name in t], name)
+        self.assertTrue({"p:st:payment_info", "fin:plans", "gr:set", "p:dep", "p:sec"} <= seen)
 
 
 if __name__ == "__main__":

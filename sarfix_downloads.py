@@ -361,7 +361,7 @@ def admin_list(kind, page):
                 for k, (title, _) in FILTERS.items()]]
     buttons += [[Btn(job_line(j)[:60], callback_data=f"adm:dj:{j['id']}")] for j in rows]
     buttons += pager(f"adm:dl:{kind}", page, total)
-    buttons += [[Btn("💾 صف و فضا", callback_data="adm:disk"), Btn("🔎 جستجوی Job", callback_data="p:job")], BACK]
+    buttons += [[Btn("💾 صف و فضا", callback_data="adm:disk"), Btn("🔎 جستجوی دانلود", callback_data="p:job")], BACK]
     return f"📥 دانلودها ({FILTERS[kind][0]}): {total}", buttons
 
 
@@ -467,7 +467,7 @@ async def admin_action(actor, action, args):
         store.audit(actor, "reader_disabled", f"{label}={args[1]}")
         return readers_view()
     if label in env_readers():
-        return readers_view(f"{label} از متغیر READER_BLOBS می‌آید؛ از همان‌جا حذفش کن یا غیرفعالش کن.\n\n")
+        return readers_view(f"{label} در تنظیمات سرویس (Railway) تعریف شده؛ از همان‌جا حذفش کن یا غیرفعالش کن.\n\n")
     if action == "rdd":
         return (f"{label} و نشست ذخیره‌شده‌اش حذف شود؟ برگشت ندارد (باید دوباره /addreader بزنی).",
                 [[Btn("بله، حذف شود", callback_data=f"adm:rddok:{label}")], [Btn("انصراف", callback_data="adm:rd")]])
