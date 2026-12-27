@@ -189,7 +189,19 @@ CREATE TABLE ui_menu (menu TEXT NOT NULL, key TEXT NOT NULL, position INTEGER NO
   hidden INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (menu, key));
 """
 
-MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10]
+# پارت ۲ (فقط افزایشی)
+V11 = """
+ALTER TABLE bots ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN phone TEXT;
+ALTER TABLE topups ADD COLUMN method TEXT;
+ALTER TABLE topups ADD COLUMN expires_at INTEGER;
+ALTER TABLE topups ADD COLUMN paid_at INTEGER;
+ALTER TABLE topups ADD COLUMN receipt_type TEXT;
+ALTER TABLE topups ADD COLUMN receipt_file TEXT;
+ALTER TABLE topups ADD COLUMN receipt_uid TEXT;
+"""
+
+MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11]
 
 
 def _has_data(db):

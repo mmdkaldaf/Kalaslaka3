@@ -19,6 +19,7 @@ MINUTE = 60          # در تست‌ها کوچک می‌شود
 BACKOFF = 5          # ثانیه؛ هر تلاش دو برابر
 MAX_FLOOD_WAIT = 60
 TRANSIENT = (ConnectionError, TimeoutError, asyncio.TimeoutError, OSError, ServerError)
+UPLOAD = "@upload"   # jobs.chat برای فایلی که کاربر مستقیم فرستاده؛ msg_id همان پیام در گفت‌وگو با ربات
 ICONS = {"done": "✅", "failed": "⛔", "cancelled": "✖️", "running": "⏳", "interrupted": "⚠️"}
 NAMES = {"done": "انجام شد", "failed": "ناموفق", "cancelled": "لغو شد", "interrupted": "قطع شد"}
 
@@ -32,10 +33,18 @@ def state(job):
 def source(job):
     if not job["chat"]:
         return "—"
+    if job["chat"] == UPLOAD:
+        return "فایل ارسالی"
     return f"t.me/{'c/' if job['private'] else ''}{job['chat']}/{job['msg_id']}"
 
 
+def upload_info(msg_id):
+    return {"file": True, "private": False, "chat": UPLOAD, "msg_id": msg_id}
+
+
 def info_of(job):
+    if job["chat"] == UPLOAD:
+        return upload_info(job["msg_id"])
     return {"private": bool(job["private"]), "chat": int(job["chat"]) if job["private"] else job["chat"],
             "msg_id": job["msg_id"]}
 
@@ -95,7 +104,7 @@ async def enqueue(bot, bot_id, uid, info):
         raise core.UserError("سرور شلوغ است؛ چند دقیقه بعد دوباره بفرست.")
     if store.live_links(bot_id, uid) + active >= int(store.setting("max_active_links")):
         raise core.UserError("تعداد لینک‌های فعالت زیاد است؛ از «دانلودهای من» یکی را حذف کن.")
-    if not rs.load() or not rs.fernet:
+    if not info.get("file") and (not rs.load() or not rs.fernet):  # فایل ارسالی به Reader نیاز ندارد
         raise core.UserError("سرویس هنوز آماده نیست (Reader ثبت نشده).")
     job = store.new_job(bot_id, uid, core.quota_day(time.time(), b.CFG.reset_hour, b.CFG.tz_min))
     store.set_job(job, chat=str(info["chat"]), msg_id=info["msg_id"], private=int(info["private"]), phase="queued")
@@ -183,9 +192,15 @@ async def attempt(job):
         if store.is_blocked(bot_id, uid):  # ممکن است در زمان انتظار مسدود شده باشد
             raise core.UserError("دسترسی تو مسدود شده است.")
         store.set_job(job_id, phase="processing", started_at=int(time.time()), attempts=job["attempts"] + 1)
+        info = info_of(job)
+        if info.get("file"):
+            work = b.app_core.process_link(info, uid, b.CFG, store, lambda: b.bot_reader(bot_id), None, progress,
+                                           bot_id=bot_id, job_id=job_id)
+        else:
+            work = b.app_core.process_with_readers(info, uid, list(rs.load()), b.CFG, store, rs.reader, rs._resolve,
+                                                   progress, bot_id=bot_id, job_id=job_id)
         res = await asyncio.wait_for(
-            b.app_core.process_with_readers(info_of(job), uid, list(rs.load()), b.CFG, store, rs.reader, rs._resolve,
-                                            progress, bot_id=bot_id, job_id=job_id),
+            work,
             int(store.setting("download_timeout_minutes")) * MINUTE)
     await finish_ok(job_id, store.live_link(res["link_id"]), res["url"])
 

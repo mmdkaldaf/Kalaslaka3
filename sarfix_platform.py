@@ -102,6 +102,17 @@ class Platform(core.Store):
                         "WHERE bot_id = ? AND user_id = ?",
                         ((first_name or "")[:64], username, int(time.time()), bot_id, user_id))
 
+    def set_phone(self, bot_id, user_id, phone):
+        self.db.execute("UPDATE users SET phone = ? WHERE bot_id = ? AND user_id = ?", (phone, bot_id, user_id))
+
+    def account_counts(self, bot_id, user_id):
+        """خرید پلن، فاکتور پرداخت‌شده (واریز تأییدشده) و زیرمجموعه."""
+        def count(sql):
+            return self.one(sql, bot_id, user_id)[0]
+        return {"purchases": count("SELECT COUNT(*) FROM purchases WHERE bot_id = ? AND user_id = ? AND status = 'paid'"),
+                "invoices": count("SELECT COUNT(*) FROM topups WHERE bot_id = ? AND user_id = ? AND status = 'approved'"),
+                "referrals": count("SELECT COUNT(*) FROM users WHERE bot_id = ? AND referrer_id = ?")}
+
     def user(self, bot_id, user_id):
         return self.one("SELECT * FROM users WHERE bot_id = ? AND user_id = ?", bot_id, user_id)
 
@@ -284,11 +295,16 @@ class Platform(core.Store):
     # ---------- ربات‌های فرزند ----------
     def add_bot(self, owner_id, tg_id, username, token_enc):
         with self.tx():
-            if self.one("SELECT 1 FROM bots WHERE tg_id = ?", tg_id):
+            old = self.one("SELECT * FROM bots WHERE tg_id = ?", tg_id)
+            # رباتِ حذف‌شده را فقط همان مالک می‌تواند برگرداند، با همه‌ی داده‌هایش
+            if old and not (old["deleted"] and old["owner_id"] == owner_id):
                 raise core.UserError("این ربات قبلاً ثبت شده است.")
-            count = self.one("SELECT COUNT(*) c FROM bots WHERE owner_id = ?", owner_id)["c"]
-            if count >= int(self.setting("max_bots_per_user")):
+            if len(self.my_bots(owner_id)) >= int(self.setting("max_bots_per_user")):
                 raise core.UserError("به سقف تعداد ربات رسیده‌ای.")
+            if old:
+                self.db.execute("UPDATE bots SET deleted = 0, active = 1, username = ?, token_enc = ? WHERE id = ?",
+                                (username, token_enc, old["id"]))
+                return old["id"]
             return self.db.execute(
                 "INSERT INTO bots (owner_id, tg_id, username, token_enc, created_at) VALUES (?,?,?,?,?)",
                 (owner_id, tg_id, username, token_enc, int(time.time()))).lastrowid
@@ -296,8 +312,27 @@ class Platform(core.Store):
     def bot(self, bot_id):
         return self.one("SELECT * FROM bots WHERE id = ?", bot_id)
 
+    def my_bots(self, owner_id):
+        return self.q("SELECT * FROM bots WHERE owner_id = ? AND deleted = 0 ORDER BY id", owner_id)
+
+    def delete_bot(self, bot_id, owner_id):
+        """حذف منطقی: ربات خاموش و توکن پاک می‌شود؛ داده‌ی کاربران و حساب‌ها می‌ماند."""
+        self.own_bot(bot_id, owner_id)
+        self.db.execute("UPDATE bots SET deleted = 1, active = 0, token_enc = '' WHERE id = ?", (bot_id,))
+        self.audit(owner_id, "bot_delete", bot_id)
+
+    def bot_impact(self, bot_id):
+        """چیزهایی که با حذف ربات از دسترس مشتری‌ها خارج می‌شود."""
+        return {
+            "users": self.one("SELECT COUNT(*) c FROM users WHERE bot_id = ?", bot_id)["c"],
+            "subs": self.one("SELECT COUNT(*) c FROM subscriptions WHERE bot_id = ? AND status = 'active' "
+                             "AND expires_at > ?", bot_id, int(time.time()))["c"],
+            "balance": self.one("SELECT COALESCE(SUM(amount),0) s FROM ledger WHERE bot_id = ? AND account = 'wallet'",
+                                bot_id)["s"],
+        }
+
     def own_bot(self, bot_id, owner_id):
-        row = self.one("SELECT * FROM bots WHERE id = ? AND owner_id = ?", bot_id, owner_id)
+        row = self.one("SELECT * FROM bots WHERE id = ? AND owner_id = ? AND deleted = 0", bot_id, owner_id)
         if not row:
             raise core.UserError("چنین رباتی در حساب تو نیست.")
         return row
@@ -433,6 +468,68 @@ class Platform(core.Store):
             return self.db.execute("INSERT INTO topups (bot_id, user_id, amount, note, created_at) VALUES (?,?,?,?,?)",
                                    (bot_id, user_id, amount, note, int(time.time()))).lastrowid
 
+    # شارژ مرحله‌ای: waiting (فاکتور) ← pending (رسید رسید) ← approved/rejected. فقط pending قابل تأیید است.
+    def expire_invoices(self, now=None):
+        """فاکتوری که تا پایان مهلت «پرداخت کردم» نخورده منقضی می‌شود."""
+        now = int(now or time.time())
+        self.db.execute("UPDATE topups SET status = 'expired', decided_at = ? WHERE status = 'waiting' "
+                        "AND paid_at IS NULL AND expires_at <= ?", (now, now))
+
+    def _not_too_many(self, bot_id, user_id):
+        if self.one("SELECT COUNT(*) c FROM topups WHERE bot_id = ? AND user_id = ? AND status = 'pending'",
+                    bot_id, user_id)["c"] >= 3:
+            raise core.UserError("چند درخواست در انتظار داری؛ صبر کن بررسی شوند.")
+
+    def new_invoice(self, bot_id, user_id, amount, method, minutes=30, now=None):
+        now = int(now or time.time())
+        if not 0 < amount <= MAX_AMOUNT:
+            raise core.UserError("مبلغ نامعتبر")
+        with self.tx():
+            self.expire_invoices(now)
+            self._not_too_many(bot_id, user_id)
+            # هر کاربر فقط یک فاکتور باز؛ آن‌که «پرداخت کردم» خورده می‌ماند چون شاید پولش واریز شده
+            self.db.execute("UPDATE topups SET status = 'cancelled', decided_at = ? WHERE bot_id = ? AND "
+                            "user_id = ? AND status = 'waiting' AND paid_at IS NULL", (now, bot_id, user_id))
+            if self.one("SELECT COUNT(*) c FROM topups WHERE bot_id = ? AND user_id = ? AND status = 'waiting'",
+                        bot_id, user_id)["c"] >= 3:
+                raise core.UserError("چند درخواست در انتظار داری؛ صبر کن بررسی شوند.")
+            return self.db.execute(
+                "INSERT INTO topups (bot_id, user_id, amount, note, status, created_at, method, expires_at) "
+                "VALUES (?,?,?,'','waiting',?,?,?)",
+                (bot_id, user_id, amount, now, method, now + minutes * 60)).lastrowid
+
+    def invoice(self, topup_id, bot_id, user_id, now=None):
+        """فاکتور باز همین کاربر، یا UserError."""
+        self.expire_invoices(now)
+        row = self.one("SELECT * FROM topups WHERE id = ? AND bot_id = ? AND user_id = ?", topup_id, bot_id, user_id)
+        if row and row["status"] == "expired":
+            raise core.UserError("مهلت این فاکتور تمام شده است.")
+        if not row or row["status"] != "waiting":
+            raise core.UserError("این فاکتور دیگر باز نیست.")
+        return row
+
+    def invoice_paid(self, topup_id, bot_id, user_id, now=None):
+        now = int(now or time.time())
+        self.invoice(topup_id, bot_id, user_id, now)
+        self.db.execute("UPDATE topups SET paid_at = COALESCE(paid_at, ?) WHERE id = ?", (now, topup_id))
+
+    def submit_receipt(self, topup_id, bot_id, user_id, note="", media=None):
+        """media = (نوع، file_id، file_unique_id)."""
+        note = note.strip()[:200]
+        kind, file_id, unique = media or (None, None, None)
+        with self.tx():
+            row = self.invoice(topup_id, bot_id, user_id)
+            if row["paid_at"] is None:
+                raise core.UserError("این فاکتور دیگر باز نیست.")
+            self._not_too_many(bot_id, user_id)
+            used = "SELECT 1 FROM topups WHERE id != ? AND status IN ('pending','approved') AND "
+            if (note and self.one(used + "note = ?", topup_id, note)) or (
+                    unique and self.one(used + "receipt_uid = ?", topup_id, unique)):
+                raise core.UserError("این رسید قبلاً ثبت شده است.")
+            self.db.execute("UPDATE topups SET status = 'pending', note = ?, receipt_type = ?, receipt_file = ?, "
+                            "receipt_uid = ? WHERE id = ?", (note, kind, file_id, unique, topup_id))
+        return row
+
     def decide_topup(self, topup_id, approve, admin):
         with self.tx():
             row = self.one("SELECT * FROM topups WHERE id = ? AND status = 'pending'", topup_id)
@@ -448,7 +545,7 @@ class Platform(core.Store):
 
     def cancel_topup(self, topup_id, bot_id, user_id):
         if not self.db.execute("UPDATE topups SET status = 'cancelled', decided_at = ? WHERE id = ? AND bot_id = ? "
-                               "AND user_id = ? AND status = 'pending'",
+                               "AND user_id = ? AND status IN ('pending','waiting')",
                                (int(time.time()), topup_id, bot_id, user_id)).rowcount:
             raise core.UserError("درخواست در انتظاری با این شماره نیست.")
 
@@ -1056,7 +1153,7 @@ class Platform(core.Store):
             "expired": (users + f"NOT {has} AND EXISTS (SELECT 1 FROM subscriptions s WHERE {mine} "
                         "AND s.expires_at <= ?)", (now, now)),
             "agent": ("SELECT bot_id, user_id FROM agents WHERE status = 'approved'", ()),
-            "owners": ("SELECT DISTINCT 0, owner_id FROM bots", ()),
+            "owners": ("SELECT DISTINCT 0, owner_id FROM bots WHERE deleted = 0", ()),
             "agents": ("SELECT DISTINCT bot_id, referrer_id FROM users WHERE referrer_id IS NOT NULL", ()),
         }
         if kind in fixed:

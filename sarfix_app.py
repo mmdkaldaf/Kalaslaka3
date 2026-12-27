@@ -119,14 +119,22 @@ async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None,
     granted = info["private"] and store.is_granted(info["chat"], bot_id)
     if info["private"] and not (is_owner or granted):  # پیش از هر تماس Reader؛ وجود پیام هم لو نمی‌رود
         raise UserError(REASON_TEXT["private_not_authorized"])
+    upload = info.get("file")  # فایلی که خود کاربر برای همین ربات فرستاده یا فوروارد کرده
     async with reader_cm() as c:
-        ent = await resolve(c, info)
-        # فقط کانال/سوپرگروه؛ وگرنه لینک t.me/<کاربر>/<شماره> گفت‌وگوی خصوصی Reader را می‌خواند
-        if not any(getattr(ent, k, False) for k in ("broadcast", "megagroup", "gigagroup")):
-            raise UserError("فقط لینک پیامِ کانال‌ها و گروه‌ها پشتیبانی می‌شود.")
-        msg = await c.get_messages(ent, ids=info["msg_id"])
-        if msg is None:
-            raise UserError("پیام پیدا نشد (شماره‌ی پیام اشتباه است یا پاک شده).")
+        if upload:  # reader_cm اینجا خود ربات است (MTProto)، نه اکانت Reader
+            ent = None
+            msg = await c.get_messages(None, ids=info["msg_id"])
+            # فقط پیامِ گفت‌وگوی همین کاربر با ربات
+            if msg is None or getattr(msg.peer_id, "user_id", None) != uid:
+                raise UserError("فایل پیدا نشد (شاید پیام پاک شده)؛ دوباره بفرست.")
+        else:
+            ent = await resolve(c, info)
+            # فقط کانال/سوپرگروه؛ وگرنه لینک t.me/<کاربر>/<شماره> گفت‌وگوی خصوصی Reader را می‌خواند
+            if not any(getattr(ent, k, False) for k in ("broadcast", "megagroup", "gigagroup")):
+                raise UserError("فقط لینک پیامِ کانال‌ها و گروه‌ها پشتیبانی می‌شود.")
+            msg = await c.get_messages(ent, ids=info["msg_id"])
+            if msg is None:
+                raise UserError("پیام پیدا نشد (شماره‌ی پیام اشتباه است یا پاک شده).")
         if not (msg.photo or msg.document) or not msg.file:
             raise UserError("این پیام فایل ندارد (فقط متن است).")
         protected = bool(getattr(ent, "noforwards", False) or getattr(msg, "noforwards", False))
@@ -166,7 +174,8 @@ async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None,
         private = info["private"]
         ttl = store.limit("private_ttl_minutes" if private else "public_ttl_hours", cfg)
         maxd = store.limit("private_max_downloads", cfg) if private else None
-        lid = store.add_link(th, uid, path, name, actual, "private_source" if private else "public_source", ttl, maxd,
+        lid = store.add_link(th, uid, path, name, actual,
+                             "upload" if upload else "private_source" if private else "public_source", ttl, maxd,
                              bot_id=bot_id, chat_id=info["chat"] if private else None)
         if job_id:  # از این به بعد اجرای دوباره‌ی همین کار، دوباره دانلود و کسر نمی‌کند
             store.set_job(job_id, link_id=lid)

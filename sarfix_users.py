@@ -2,8 +2,9 @@
 """SARFIX — حساب کاربر و پنل کاربران/مدیران/گزارش عملیات. ابزارها و STORE از sarfix_bots گرفته می‌شوند.
 هر دکمه‌ی مدیریتی مجوز را دوباره در سرور بررسی می‌کند؛ داده‌ی Callback قابل اعتماد نیست."""
 import time
-from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
+from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup, KeyboardButton, ReplyKeyboardMarkup
 from telegram.error import BadRequest
+from telegram.ext import filters
 
 import sarfix_bots as b
 import sarfix_core as core
@@ -67,21 +68,34 @@ async def show(update, text, buttons):
 
 
 # ---------------- حساب من ----------------
+def user_group(bot_id, uid):
+    if uid == b.rs.OWNER_ID and bot_id == 0:
+        return "مالک"
+    staff = b.STORE.admin_row(uid) if bot_id == 0 else None
+    if staff:
+        return roles.ROLES[staff["role"]][0]
+    if b.STORE.one("SELECT 1 FROM agents WHERE bot_id = ? AND user_id = ? AND status = 'approved'", bot_id, uid):
+        return "نماینده"
+    return "مشترک" if b.STORE.active_subs(bot_id, uid) else "کاربر عادی"
+
+
 def account_view(bot_id, uid):
     u = b.STORE.user(bot_id, uid)
     done = b.STORE.one("SELECT COUNT(*) c, COALESCE(SUM(bytes),0) s FROM jobs "
                        "WHERE bot_id = ? AND user_id = ? AND status = 'done'", bot_id, uid)
-    role = b.STORE.admin_row(uid) if bot_id == 0 else None
-    if bot_id == 0 and uid == b.rs.OWNER_ID:
-        role_line = "\nنقش: مالک"
-    else:
-        role_line = f"\nنقش: {roles.ROLES[role['role']][0]}" if role else ""
+    group = user_group(bot_id, uid)
     text = tx.t("account.home", name=u["first_name"] or "", username=f" (@{u['username']})" if u["username"] else "",
-                id=uid, date=date(u["created_at"]), subs=len(b.STORE.active_subs(bot_id, uid)),
+                id=uid, date=core.jalali(u["created_at"], b.CFG.tz_min), subs=len(b.STORE.active_subs(bot_id, uid)),
                 downloads=done["c"], size=core.human_bytes(done["s"]), balance=b.money(b.STORE.balance(bot_id, uid)),
-                earnings=b.money(b.STORE.balance(bot_id, uid, "earnings")), role=role_line)
-    calls = {"btn.prefs": "acc:prefs", "btn.plans": "plans"}
-    return text, tx.arrange("account", {k: Btn(tx.t(k), callback_data=data) for k, data in calls.items()})
+                earnings=b.money(b.STORE.balance(bot_id, uid, "earnings")), ref_code=f"ref{uid}",
+                phone=u["phone"] or "ثبت نشده", group=group, role="", **b.STORE.account_counts(bot_id, uid))
+    calls = {"btn.phone": "acc:phone", "btn.pays": "w:pays", "btn.prefs": "acc:prefs", "btn.plans": "plans"}
+    if u["phone"]:
+        calls["btn.phone"] = "acc:nophone"
+    labels = {k: tx.t(k) for k in calls}
+    if u["phone"]:
+        labels["btn.phone"] = tx.t("btn.phone_remove")
+    return text, tx.arrange("account", {k: Btn(labels[k], callback_data=data) for k, data in calls.items()})
 
 
 def prefs_view(bot_id, uid):
@@ -108,8 +122,51 @@ async def on_account(update, ctx):
     bot_id, uid = b.tenant(ctx), update.effective_user.id
     if parts[1] == "notify":
         b.STORE.set_notify(bot_id, uid, parts[2] == "1")
-    view = account_view if parts[1] == "me" else prefs_view
+    if parts[1] == "phone":
+        return await ask_phone(update)
+    if parts[1] == "nophone":
+        b.STORE.set_phone(bot_id, uid, None)
+    view = account_view if parts[1] in ("me", "nophone") else prefs_view
     await show(update, *view(bot_id, uid))
+
+
+async def ask_phone(update):
+    """دکمه‌ی اشتراک مخاطب فقط در صفحه‌کلید پایین ممکن است."""
+    await update.callback_query.answer()
+    keyboard = [[KeyboardButton(tx.t("btn.share_phone"), request_contact=True)],
+                [KeyboardButton(tx.t("btn.back")), KeyboardButton(tx.t("btn.main_menu"))]]
+    await update.effective_chat.send_message(tx.t("account.ask_phone"),
+                                             reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True,
+                                                                              one_time_keyboard=True))
+
+
+class PhoneNav(filters.MessageFilter):
+    """«بازگشت» و «منوی اصلی» صفحه‌کلیدِ اشتراک شماره."""
+
+    def filter(self, message):
+        return message.text in (tx.t("btn.back"), tx.t("btn.main_menu"))
+
+
+@b.handler
+async def on_phone_nav(update, ctx):
+    bot_id, uid, back = b.tenant(ctx), update.effective_user.id, update.message.text == tx.t("btn.back")
+    await update.message.reply_text(tx.t("account.phone_skipped"), reply_markup=b.menu(bot_id, uid))
+    if back:
+        await show(update, *account_view(bot_id, uid))
+    else:
+        from sarfix_tutorial import menu_view
+        await show(update, *menu_view(bot_id, uid))
+
+
+@b.handler
+async def on_contact(update, ctx):
+    bot_id, uid, contact = b.tenant(ctx), update.effective_user.id, update.message.contact
+    if contact.user_id != uid:  # شماره‌ی دیگران ثبت نمی‌شود
+        raise core.UserError("فقط شماره‌ی خودت را با دکمه‌ی «اشتراک شماره» بفرست.")
+    phone = "+" + contact.phone_number.lstrip("+")[:20]
+    b.STORE.set_phone(bot_id, uid, phone)
+    await update.message.reply_text(tx.t("account.phone_saved"), reply_markup=b.menu(bot_id, uid))
+    await show(update, *account_view(bot_id, uid))
 
 
 # ---------------- کاربران ----------------
@@ -148,6 +205,7 @@ def profile_view(actor, bot_id, uid):
              f"شناسه: {uid} · ربات {bot_id}",
              f"عضویت: {date(u['created_at'])} · آخرین فعالیت: {date(u['last_seen'])}",
              f"وضعیت: {status}",
+             f"تلفن: {u['phone'] or '—'}",
              f"معرف: {u['referrer_id'] or '—'}",
              f"دانلود موفق: {done['c']} · {core.human_bytes(done['s'])}"]
     if b.can(actor, "finance.view"):

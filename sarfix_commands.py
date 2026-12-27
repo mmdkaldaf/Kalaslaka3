@@ -14,8 +14,7 @@ USER = (("start", "شروع و منوی اصلی"), ("help", "راهنمای ک�
         ("topup", "ثبت واریز: مبلغ و کد پیگیری"), ("history", "دانلودهای من"), ("invite", "دعوت دوستان"),
         ("agency", "نمایندگی و درآمد"), ("withdraw", "برداشت: مبلغ و شماره کارت"), ("account", "حساب من"),
         ("prefs", "تنظیمات من"), ("support", "پشتیبانی و تیکت"))
-MOTHER_USER = (("newbot", "ساخت ربات با توکن"), ("bots", "ربات‌های من"))
-BOT_OWNER = (("welcome", "پیام خوشامد ربات"), ("price", "قیمت فروش در ربات"), ("botname", "تغییر نام ربات"))
+MOTHER_USER = (("bots", "ربات‌های من"),)  # ساخت و تنظیم ربات با دکمه است
 # (مجوز لازم، دستور، توضیح)؛ مجوز None یعنی هر مدیر
 STAFF = (
     (None, "admin", "پنل مدیریت"),
@@ -44,12 +43,8 @@ def commands_for(bot_id, uid):
     """دستورهایی که این کاربر در این ربات در منو می‌بیند."""
     items = list(USER)
     if bot_id:
-        if b.STORE.bot(bot_id)["owner_id"] == uid:
-            items += BOT_OWNER
         return items
     items += MOTHER_USER
-    if b.STORE.one("SELECT 1 FROM bots WHERE owner_id = ?", uid):
-        items += BOT_OWNER
     if b.is_staff(uid):
         items += [(name, text) for need, name, text in STAFF if need is None or b.can(uid, need)]
     if uid == b.rs.OWNER_ID:

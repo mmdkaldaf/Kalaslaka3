@@ -56,8 +56,8 @@ def target_view():
 
 
 def bots_view(page):
-    total = b.STORE.one("SELECT COUNT(*) c FROM bots")["c"]
-    rows = b.STORE.q("SELECT * FROM bots ORDER BY id LIMIT ? OFFSET ?", PAGE, page * PAGE)
+    total = b.STORE.one("SELECT COUNT(*) c FROM bots WHERE deleted = 0")["c"]
+    rows = b.STORE.q("SELECT * FROM bots WHERE deleted = 0 ORDER BY id LIMIT ? OFFSET ?", PAGE, page * PAGE)
     buttons = [[Btn("ربات مادر", callback_data="bc:t:bot:0")]]
     buttons += [[Btn(f"@{r['username']}", callback_data=f"bc:t:bot:{r['id']}")] for r in rows]
     return "کاربران کدام ربات؟", buttons + nav("bc:bots", page, total) + [back("bc:new")]

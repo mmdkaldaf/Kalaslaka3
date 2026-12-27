@@ -21,9 +21,19 @@ MB = 1024 ** 2
 SPECS = {
     "open_public": Spec("باز بودن ربات برای همه", "اگر روشن باشد هر کسی می‌تواند از ربات استفاده کند؛ خاموش یعنی "
                         "فقط مالک، مدیرها و افراد مجاز.", "روشن", switch=True, env="open_public"),
-    "payment_info": Spec("راهنمای واریز", "متنی که کاربر برای افزایش کیف پول می‌بیند. تا وقتی خالی است افزایش "
-                         "موجودی غیرفعال است. فقط مالک تغییرش می‌دهد.",
+    "payment_info": Spec("روش واریز دیگر", "راهنمای یک روش پرداخت غیر از کارت‌به‌کارت (مثلاً شبا یا رمزارز). "
+                         "خالی یعنی این روش نمایش داده نمی‌شود. فقط مالک تغییرش می‌دهد.",
                          "کارت 6037-0000-0000-0000 به نام علی؛ سپس کد پیگیری را ثبت کن."),
+    "card_number": Spec("شماره‌ی کارت", "کارتی که کاربر به آن واریز می‌کند (۱۶ رقم). همراه با نام صاحب کارت، "
+                        "روش «کارت‌به‌کارت» را فعال می‌کند. فقط مالک تغییرش می‌دهد.", "6037-9911-0000-0000"),
+    "card_holder": Spec("نام صاحب کارت", "نامی که کنار شماره‌ی کارت نشان داده می‌شود. فقط مالک تغییرش می‌دهد.",
+                        "علی رضایی"),
+    "payment_rules": Spec("قوانین پرداخت", "متنی که هنگام شارژ کیف پول به کاربر نشان داده می‌شود.",
+                          "فقط از کارت خودت واریز کن.",
+                          "مبلغ را دقیق واریز کن و پس از آن رسید بفرست. شارژ پس از تأیید مدیر اضافه می‌شود."),
+    "min_topup": Spec("حداقل شارژ", "کمترین مبلغ هر شارژ کیف پول. ۰ یعنی بدون حداقل.", "10000", "0", 0, 10 ** 12),
+    "max_topup": Spec("حداکثر شارژ", "بیشترین مبلغ هر شارژ کیف پول. ۰ یعنی بدون سقف.", "5000000", "0", 0,
+                      10 ** 12),
     "support": Spec("متن پشتیبانی", "متنی که بالای صفحه‌ی پشتیبانی نشان داده می‌شود.", "پاسخ‌گویی از ۹ تا ۲۱."),
     "currency": Spec("واحد پول", "کلمه‌ای که کنار مبلغ‌ها می‌آید.", "تومان", "تومان"),
     "rate_per_minute": Spec("سقف درخواست در دقیقه", "هر کاربر در یک دقیقه حداکثر چند درخواست می‌تواند بفرستد.",
@@ -85,13 +95,18 @@ SPECS.update({f"notif_{k}": Spec(f"اعلان {title}", "با روشن بودن�
 
 # دسته‌های صفحه‌ی تنظیمات (اعلان‌ها صفحه‌ی خودشان را دارند)
 GROUPS = (
-    ("🏠 عمومی", ("open_public", "payment_info", "support", "currency", "rate_per_minute", "max_bots_per_user")),
+    ("🏠 عمومی", ("open_public", "support", "currency", "rate_per_minute", "max_bots_per_user")),
     ("📥 دانلود و لینک", ("free_daily_mb", "max_file_mb", "public_ttl_hours", "private_ttl_minutes",
                           "private_max_downloads", "max_concurrent", "max_queue_jobs", "download_timeout_minutes",
                           "retry_count", "max_active_links")),
     ("🎁 دعوت و پورسانت", ("referral_enabled", "ref_levels", "ref_fixed", "ref_min_purchase", "ref_max",
                             "ref_first_only", "ref_plans", "ref_hold_days", "cost_percent", "min_withdraw")),
+    ("💳 پرداخت و شارژ", ("card_number", "card_holder", "payment_info", "payment_rules", "min_topup",
+                           "max_topup")),
 )
+
+# مقصد پول کاربران؛ فقط مالک
+OWNER_ONLY = ("card_number", "card_holder", "payment_info")
 
 
 def title_of(key):
@@ -115,6 +130,13 @@ def validate(key, value):
         return ""
     if spec.switch and value not in ("0", "1"):
         raise core.UserError("فقط روشن یا خاموش")
+    if key == "card_number":
+        digits = "".join(str(int(c)) if c.isdecimal() else c for c in value if c not in " -")
+        if not (digits.isdecimal() and len(digits) == 16):
+            raise core.UserError("شماره‌ی کارت باید ۱۶ رقم باشد.")
+        return "-".join(digits[i:i + 4] for i in range(0, 16, 4))
+    if len(value) > 1000 and key in ("payment_rules", "payment_info", "card_holder"):
+        raise core.UserError("متن بیش از ۱۰۰۰ حرف است.")
     if key == "ref_levels":
         parts = levels(value)
         if any(p < 0 for p in parts) or sum(parts) > 100:

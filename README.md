@@ -44,7 +44,7 @@ SQLite و فایل‌ها روی Volume مسیر `/data`، وب‌سرور aioht
 
 ## دستورهای کاربر
 
-`/start /help /quota /plans /buy کد [تخفیف] /wallet /topup مبلغ کدپیگیری /invite /agency /withdraw مبلغ کارت /history`
+`/start /help /quota /plans /buy کد [تخفیف] /wallet /topup [مبلغ] /invite /agency /withdraw مبلغ کارت /history`
 
 ## مالی
 
@@ -107,7 +107,7 @@ SQLite و فایل‌ها روی Volume مسیر `/data`، وب‌سرور aioht
 /set payment_info شماره کارت و توضیح واریز
 ```
 
-پرداخت دستی است: کاربر واریز می‌کند و `/topup` می‌فرستد، مالک پس از دیدن واریز `/ok_topup N` می‌زند.
+پرداخت دستی است: شماره‌ی کارت و نام صاحب کارت را در پنل ← تنظیمات ← «💳 پرداخت و شارژ» وارد کن. کاربر مبلغ و روش را انتخاب می‌کند، واریز می‌کند و رسید می‌فرستد؛ مدیر در پنل ← مالی ← واریزها (یا با `/ok_topup N`) تأیید می‌کند.
 **درگاه آنلاین هنوز وصل نیست.** همه‌ی جابه‌جایی پول در دفترکلِ غیرقابل‌ویرایش ثبت می‌شود.
 پورسانت معرف روی خالص حساب می‌شود: قیمت منهای سهم مالک ربات منهای `cost_percent`.
 
@@ -141,7 +141,7 @@ SQLite و فایل‌ها روی Volume مسیر `/data`، وب‌سرور aioht
 
 ```
 pip install -r requirements.txt
-for t in test_core test_app test_platform test_security test_deploy test_ui; do python $t.py; done
+for t in test_core test_app test_platform test_security test_deploy test_ui test_part2; do python $t.py; done
 ```
 
 تست‌ها Bot API و Reader ساختگی دارند و جای آزمایش واقعی در تلگرام را نمی‌گیرند.
