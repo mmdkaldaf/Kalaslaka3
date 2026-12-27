@@ -45,6 +45,8 @@ SPECS = {
                                 "🛠 ربات در حال تعمیر است؛ کمی بعد دوباره امتحان کن."),
     "error_reports": Spec("گزارش خطا به مالک", "اگر روشن باشد خطاهای ربات برای مالک فرستاده می‌شود؛ فقط نوع خطا و "
                           "جای آن در کد، بدون متن خطا و Secret.", "روشن", "1", 0, 1, switch=True),
+    "flood_suspend_minutes": Spec("تعلیق خودکار اسپم (دقیقه)", "کاربری که پیوسته بیش از سقف درخواست می‌فرستد این مدت "
+                                  "تعلیق می‌شود. ۰ یعنی خاموش.", "15", "15", 0, 10080),
     "max_bots_per_user": Spec("سقف ربات هر کاربر", "هر کاربر حداکثر چند ربات فرزند می‌تواند بسازد.",
                               "3", "3", 0, 1000),
     "free_daily_mb": Spec("سهمیه‌ی رایگان روزانه (مگابایت)", "حجم رایگان هر کاربر در روز. اگر برای پلن رایگان حجم "
@@ -102,7 +104,8 @@ SPECS.update({f"notif_{k}": Spec(f"اعلان {title}", "با روشن بودن�
 
 # دسته‌های صفحه‌ی تنظیمات (اعلان‌ها صفحه‌ی خودشان را دارند)
 GROUPS = (
-    ("🏠 عمومی", ("maintenance", "maintenance_message", "open_public", "support", "currency", "rate_per_minute", "max_bots_per_user",
+    ("🏠 عمومی", ("maintenance", "maintenance_message", "open_public", "support", "currency", "rate_per_minute", "flood_suspend_minutes",
+                "max_bots_per_user",
                 "error_reports")),
     ("📥 دانلود و لینک", ("free_daily_mb", "max_file_mb", "public_ttl_hours", "private_ttl_minutes",
                           "private_max_downloads", "max_concurrent", "max_queue_jobs", "download_timeout_minutes",

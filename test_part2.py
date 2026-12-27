@@ -1,5 +1,5 @@
 """تست‌های پارت ۲ (مرحله‌های ۵ تا ۸) با همان Bot API ساختگیِ test_platform."""
-import os, unittest
+import asyncio, os, unittest
 from types import SimpleNamespace as NS
 from unittest import mock
 
@@ -475,6 +475,34 @@ class Maintenance(tp.BotFlow):
 
 for _name in [n for n in dir(tp.BotFlow) if n.startswith("test_")]:
     setattr(Maintenance, _name, None)
+
+
+class AntiSpam(tp.BotFlow):
+    def replies(self, uid):
+        return [p["text"] for _, n, p in tp.FakeTelegram.calls if n == "sendMessage" and p.get("chat_id") == uid]
+
+    async def test_flood_is_warned_once_then_suspended_and_can_be_unblocked(self):
+        self.s.set_setting("rate_per_minute", "3")
+        for _ in range(3 + bots.FLOOD + 10):
+            await self.say(self.mother, 5, "/account")
+        await self.settle()
+        await asyncio.sleep(0.05)
+        self.assertEqual(sum("درخواست‌ها زیاد است" in t for t in self.replies(5)), 1)
+        self.assertEqual(sum("تعلیق شده" in t for t in self.replies(5)), 0)  # بی‌پاسخ می‌ماند
+        self.assertTrue(self.s.suspended_until(0, 5))
+        self.assertTrue(any("اسپم" in t for t in self.replies(1)))
+        await self.press(self.mother, 1, "adm:blk:0:5:0")
+        self.assertFalse(self.s.is_blocked(0, 5))
+
+    async def test_staff_are_never_limited(self):
+        self.s.set_setting("rate_per_minute", "1")
+        for _ in range(bots.FLOOD + 5):
+            await self.say(self.mother, 1, "/account")
+        self.assertFalse(self.s.is_blocked(0, 1))
+
+
+for _name in [n for n in dir(tp.BotFlow) if n.startswith("test_")]:
+    setattr(AntiSpam, _name, None)
 
 
 class Backup(tp.BotFlow):

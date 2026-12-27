@@ -30,6 +30,13 @@ BACKUP_DIR = os.path.join(CFG.data, "backups")
 CHILDREN = {}   # bot_id -> Application
 RUNNING = {}    # job_id -> (bot_id, user_id, task)
 _hits = {}
+_strikes = {}   # (bot_id, user_id) -> زمان درخواست‌های ردشده در یک دقیقه‌ی اخیر
+FLOOD = 30      # این تعداد درخواست ردشده در یک دقیقه یعنی اسپم
+_background = set()
+
+
+class Quiet(str):
+    """دلیل ردی که برای پیام‌ها دوباره فرستاده نمی‌شود (دکمه همچنان پاسخ می‌گیرد)."""
 _pruned = [0.0]
 _children_lock = asyncio.Lock()  # دو راه‌اندازی هم‌زمان یک توکن یعنی دو polling
 _mtproto = {}   # bot_id -> TelegramClient؛ ورود دوباره برای هر فایل FloodWait می‌آورد
@@ -127,8 +134,9 @@ def rate_ok(key, now=None):
     now = now or time.time()
     if now - _pruned[0] >= 60:  # کاربرانی که یک دقیقه درخواستی نداشته‌اند از حافظه پاک می‌شوند
         _pruned[0] = now
-        for old in [k for k, v in _hits.items() if not v or now - v[-1] >= 60]:
-            del _hits[old]
+        for log_ in (_hits, _strikes):
+            for old in [k for k, v in log_.items() if not v or now - v[-1] >= 60]:
+                del log_[old]
     recent = [t for t in _hits.get(key, []) if now - t < 60]
     ok = len(recent) < int(STORE.setting("rate_per_minute"))
     _hits[key] = recent + [now] if ok else recent
@@ -143,18 +151,37 @@ def is_staff(uid):
     return uid == rs.OWNER_ID or bool(STORE.admin_row(uid))
 
 
+def strike(bot_id, uid, now=None):
+    """ثبت یک درخواست بیش از سقف و خروجیِ دلیل رد؛ فقط بار اول با پیام جواب داده می‌شود.
+    اسپم پیوسته کاربر را موقت تعلیق می‌کند."""
+    now = now or time.time()
+    recent = [t for t in _strikes.get((bot_id, uid), []) if now - t < 60] + [now]
+    _strikes[(bot_id, uid)] = recent
+    minutes = int(STORE.setting("flood_suspend_minutes"))
+    if minutes and len(recent) == FLOOD:
+        STORE.block(uid, until=int(now) + minutes * 60)
+        STORE.audit(0, "suspend", f"{uid}=flood")
+        task = asyncio.get_running_loop().create_task(notify_staff(
+            "users.block", f"🚨 کاربر {uid} به‌خاطر اسپم {minutes} دقیقه تعلیق شد.",
+            reply_markup=InlineKeyboardMarkup([[Btn("👤 پروفایل و رفع تعلیق", callback_data=f"adm:u:{bot_id}:{uid}")]])))
+        _background.add(task)
+        task.add_done_callback(_background.discard)
+    reason = "درخواست‌ها زیاد است؛ یک دقیقه صبر کن."
+    return reason if len(recent) == 1 else Quiet(reason)
+
+
 def admit(bot_id, uid):
     """دلیل رد، یا None."""
     if STORE.is_blocked(bot_id, uid):
         until = STORE.suspended_until(bot_id, uid)
-        if until:
-            return f"حساب تو تا {time.strftime('%Y-%m-%d %H:%M', time.gmtime(until))} UTC تعلیق شده است."
-        return "دسترسی تو مسدود شده است."
+        reason = f"حساب تو تا {time.strftime('%Y-%m-%d %H:%M', time.gmtime(until))} UTC تعلیق شده است." \
+            if until else "دسترسی تو مسدود شده است."
+        return reason if rate_ok((bot_id, uid)) else Quiet(reason)
     staff = bot_id == 0 and is_staff(uid)  # مدیران در ربات مادر حتی وقتی برای عموم بسته است
     if not staff and not is_open(uid):
         return "ربات هنوز برای عموم باز نیست."
     if not staff and uid != rs.OWNER_ID and not rate_ok((bot_id, uid)):
-        return "درخواست‌ها زیاد است؛ یک دقیقه صبر کن."
+        return strike(bot_id, uid)
     if not staff and uid != rs.OWNER_ID and STORE.setting("maintenance") == "1":
         return STORE.setting("maintenance_message")
     return None
@@ -164,6 +191,8 @@ def handler(fn):
     async def wrapped(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         uid = update.effective_user.id
         reason = admit(tenant(ctx), uid)
+        if isinstance(reason, Quiet) and not update.callback_query:
+            return
         if reason:
             if update.callback_query:
                 return await update.callback_query.answer(tx.error(reason)[:200], show_alert=True)
