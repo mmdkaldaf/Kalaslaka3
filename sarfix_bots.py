@@ -854,7 +854,8 @@ def add_handlers(application, bot_id):
 
 
 def build(token, bot_id):
-    application = ApplicationBuilder().token(token).concurrent_updates(True).build()
+    from sarfix_colors import Painter
+    application = ApplicationBuilder().token(token).concurrent_updates(True).rate_limiter(Painter()).build()
     add_handlers(application, bot_id)
     return application
 
@@ -939,7 +940,8 @@ async def post_shutdown(application):
 def run():
     for h in logging.getLogger().handlers:
         h.setFormatter(Redact(logging.BASIC_FORMAT))
-    mother = (ApplicationBuilder().token(rs.BOT_TOKEN).concurrent_updates(True)
+    from sarfix_colors import Painter
+    mother = (ApplicationBuilder().token(rs.BOT_TOKEN).concurrent_updates(True).rate_limiter(Painter())
               .post_init(post_init).post_stop(post_stop).post_shutdown(post_shutdown).build())
     add_handlers(mother, 0)
     mother.run_polling()

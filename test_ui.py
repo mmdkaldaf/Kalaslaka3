@@ -1,4 +1,5 @@
 """تست رابط کاربری: منوی دستورها، پنل فارسی، ویرایش متن و دکمه، آموزش."""
+import json
 import unittest
 
 import test_platform as base  # Bot API ساختگی
@@ -263,6 +264,43 @@ class Search(base.BotFlow):
 
 for _name in [n for n in dir(base.BotFlow) if n.startswith("test_")]:
     setattr(Search, _name, None)
+
+
+class Colors(base.BotFlow):
+    def styles(self):
+        """{متن: رنگ} دکمه‌های آخرین پیامِ کیبورددار."""
+        markup = next(p["reply_markup"] for _, _, p in reversed(base.FakeTelegram.calls) if p.get("reply_markup"))
+        markup = json.loads(markup) if isinstance(markup, str) else markup
+        return {b["text"]: b.get("style") for row in markup.get("keyboard") or markup["inline_keyboard"] for b in row}
+
+    async def test_owner_colors_menu_page_and_panel_buttons(self):
+        await self.say(self.mother, 1, "/start")
+        self.assertEqual(set(self.styles().values()), {None})
+        await self.press(self.mother, 1, "ed:cs:success:menu.wallet")
+        await self.press(self.mother, 1, "ed:cs:primary:btn.renew")
+        await self.press(self.mother, 1, "ed:cn")
+        await self.say(self.mother, 1, "امنیت")  # بدون ایموجی هم همان دکمه است
+        await self.press(self.mother, 1, "ed:cs:danger:=")
+        await self.say(self.mother, 5, "/start")
+        self.assertEqual(self.styles()["💰 کیف پول"], "success")
+        self.assertIsNone(self.styles()["📖 راهنما"])
+        await self.press(self.mother, 1, "adm:home")
+        self.assertEqual(self.styles()["🔒 امنیت"], "danger")
+        import sarfix_colors as colors
+        self.assertEqual(colors.matcher()("🔁 تمدید طلایی"), "primary")
+        await self.press(self.mother, 1, "ed:cs::menu.wallet")
+        await self.say(self.mother, 5, "/start")
+        self.assertIsNone(self.styles()["💰 کیف پول"])
+
+    async def test_only_the_owner(self):
+        self.s.set_role(50, "admin", 1)
+        await self.press(self.mother, 50, "ed:cs:danger:menu.wallet")
+        import sarfix_colors as colors
+        self.assertEqual(colors.chosen(), [])
+
+
+for _name in [n for n in dir(base.BotFlow) if n.startswith("test_")]:
+    setattr(Colors, _name, None)
 
 
 if __name__ == "__main__":

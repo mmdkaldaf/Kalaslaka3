@@ -4,6 +4,7 @@
 from telegram import InlineKeyboardButton as Btn
 
 import sarfix_bots as b
+import sarfix_colors as colors
 import sarfix_core as core
 import sarfix_finance as fin
 import sarfix_texts as tx
@@ -39,7 +40,8 @@ def changed(key):
 def home_view():
     buttons = [Btn(title, callback_data=f"ed:g:{i}:0") for i, title in enumerate(tx.GROUPS.values())]
     buttons = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
-    buttons += [[Btn("🧩 ترتیب و نمایش دکمه‌ها", callback_data="ed:m")], back("adm:home")]
+    buttons += [[Btn("🧩 ترتیب و نمایش دکمه‌ها", callback_data="ed:m")],
+                [Btn("🎨 رنگ دکمه‌ها", callback_data="ed:cl")], back("adm:home")]
     return ("✏️ متن‌ها و دکمه‌ها\nیک دسته را انتخاب کن. موردهای تغییرکرده با ✳️ نشان داده می‌شوند.\n"
             "متن‌ها برای ربات مادر و ربات‌های فرزند مشترک‌اند."), buttons
 
@@ -76,6 +78,8 @@ def key_view(key):
     text = f"✏️ {title_of(key)}\nوضعیت: {state}\n\nمتن فعلی:\n{tx.template(key)[:2600]}\n\n{help_lines(key)}"
     row = [Btn("✏️ تغییر", callback_data=f"ed:e:{key}"), Btn("👁 پیش‌نمایش", callback_data=f"ed:v:{key}")]
     reset = [[Btn("♻️ بازگشت به پیش‌فرض", callback_data=f"ed:r:{key}")]] if changed(key) else []
+    if key.startswith(("btn.", "menu.")):
+        reset.append([Btn(f"🎨 رنگ: {colors.STYLES[colors.of(key)]}", callback_data=f"ed:c:{key}")])
     return text, [row] + reset + [back(group_back(key))]
 
 
@@ -109,6 +113,34 @@ def menu_preview(name):
     items = {key: Btn(tx.t(key), callback_data="ed:noop") for key, _ in tx.layout(name)}
     return ("👁 چیدمان فعلی (دکمه‌ها نمایشی‌اند):",
             tx.arrange(name, items) + [back(f"ed:mm:{name}")])
+
+
+def colors_view():
+    buttons = []
+    for i, (target, style) in enumerate(colors.chosen()[:40]):
+        label = tx.fill(colors.label_of(target), SAMPLES) or target
+        buttons.append([Btn(f"{colors.STYLES[style].split()[0]} {label}"[:60], callback_data=f"ed:co:{i}")])
+    buttons += [[Btn("🎯 انتخاب دکمه با نوشتن اسمش", callback_data="ed:cn")], back("ed:home")]
+    return ("🎨 رنگ دکمه‌ها\nدکمه‌های منو و صفحه‌ها را از دسته‌ی خودشان هم می‌توانی رنگ کنی. هر دکمه‌ی دیگری را با "
+            "نوشتن اسمش انتخاب کن.\nنسخه‌های قدیمی تلگرام رنگ را نشان نمی‌دهند."), buttons
+
+
+def color_view(ctx, target):
+    """target: کلید متن، یا «=» برای دکمه‌ای که اسمش در user_data است."""
+    if target == "=":
+        label = ctx.user_data.get("color_label")
+        if not label:
+            raise core.UserError("دوباره اسم دکمه را بفرست.")
+        real, back_to = f"={label}", "ed:cl"
+    else:
+        real, back_to = known(target), f"ed:k:{target}"
+        label = tx.fill(tx.template(target), SAMPLES)
+    current = colors.of(real)
+    options = [Btn(("✔️ " if style == current else "") + title, callback_data=f"ed:cs:{style}:{target}")
+               for style, title in colors.STYLES.items()]
+    return (f"🎨 رنگ دکمه‌ی «{label}»\nفعلی: {colors.STYLES[current]}\nدکمه‌های هم‌اسم هم همین رنگ را می‌گیرند. "
+            "نمونه‌ی زیر با رنگ فعلی است:",
+            [[Btn(label[:60], callback_data="ed:noop")], options[:2], options[2:], back(back_to)])
 
 
 def change_menu(actor, name, action, index):
@@ -184,6 +216,28 @@ async def on_editor(update, ctx):
             view = key_view(key)
         elif action == "m":
             view = menus_view()
+        elif action == "cl":
+            view = colors_view()
+        elif action == "c":
+            view = color_view(ctx, args[0])
+        elif action == "co":  # یکی از دکمه‌های رنگ‌شده
+            rows = colors.chosen()
+            if int(args[0]) >= len(rows):
+                view = colors_view()
+            else:
+                target = rows[int(args[0])][0]
+                if target.startswith("="):
+                    ctx.user_data["color_label"] = target[1:]
+                view = color_view(ctx, "=" if target.startswith("=") else target)
+        elif action == "cn":
+            return await ask(update, ctx, ("e_color", ""),
+                             "اسم دکمه را همین‌جا بفرست، همان‌طور که روی آن نوشته شده (ایموجی لازم نیست).", "ed:cl")
+        elif action == "cs":
+            style, target = args[0], args[1]
+            color_view(ctx, target)  # هدف معتبر است
+            colors.choose(actor, f"={ctx.user_data['color_label']}" if target == "=" else target,
+                          style if style in colors.STYLES else "")
+            view = color_view(ctx, target)
         elif action in ("mm", "mp", "mr", "up", "dn", "h"):
             name = args[0]
             if name not in tx.MENUS:
@@ -208,6 +262,9 @@ async def on_input(update, ctx, state):
     if b.tenant(ctx) != 0 or uid != b.rs.OWNER_ID:
         raise core.UserError("مجوز این کار را نداری.")
     value = update.message.text.strip()
+    if state[0] == "e_color":
+        ctx.user_data["color_label"] = value[:60]
+        return await show(update, *color_view(ctx, "="))
     problem = tx.problem(key, value)
     ctx.user_data["ask"] = state  # تا ذخیره یا انصراف، پیام بعدی هم متن تازه است
     if problem:
