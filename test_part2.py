@@ -460,6 +460,23 @@ for _name in [n for n in dir(TopUp) if n.startswith("test_") and n in TopUp.__di
     setattr(Receipts, _name, None)
 
 
+class Maintenance(tp.BotFlow):
+    async def test_users_get_the_editable_message_and_staff_keep_working(self):
+        self.s.set_setting("maintenance", "1")
+        self.assertIn("در حال تعمیر", await self.say(self.mother, 5, "/start"))
+        self.s.set_setting("maintenance_message", "ساعت ۱۸ برمی‌گردیم")
+        self.assertEqual(await self.say(self.mother, 5, "/account"), "ساعت ۱۸ برمی‌گردیم")
+        self.assertNotIn("برمی‌گردیم", await self.say(self.mother, 1, "/account"))
+        self.s.set_role(50, "admin", 1)
+        self.assertNotIn("برمی‌گردیم", await self.say(self.mother, 50, "/account"))
+        self.s.set_setting("maintenance", "0")
+        self.assertIn("شناسه: 5", await self.say(self.mother, 5, "/account"))
+
+
+for _name in [n for n in dir(tp.BotFlow) if n.startswith("test_")]:
+    setattr(Maintenance, _name, None)
+
+
 class Backup(tp.BotFlow):
     def documents(self):
         return [p for _, n, p in tp.FakeTelegram.calls if n == "sendDocument"]

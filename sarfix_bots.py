@@ -155,6 +155,8 @@ def admit(bot_id, uid):
         return "ربات هنوز برای عموم باز نیست."
     if not staff and uid != rs.OWNER_ID and not rate_ok((bot_id, uid)):
         return "درخواست‌ها زیاد است؛ یک دقیقه صبر کن."
+    if not staff and uid != rs.OWNER_ID and STORE.setting("maintenance") == "1":
+        return STORE.setting("maintenance_message")
     return None
 
 
