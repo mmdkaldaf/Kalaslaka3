@@ -1,5 +1,7 @@
 """تست رابط کاربری: منوی دستورها، پنل فارسی، ویرایش متن و دکمه، آموزش."""
+import asyncio
 import json
+import logging
 import unittest
 
 import test_platform as base  # Bot API ساختگی
@@ -301,6 +303,37 @@ class Colors(base.BotFlow):
 
 for _name in [n for n in dir(base.BotFlow) if n.startswith("test_")]:
     setattr(Colors, _name, None)
+
+
+class ErrorReports(base.BotFlow):
+    async def report(self, secret):
+        import sarfix_reports as reports
+        reports.install()
+        log = logging.getLogger("sarfix.test")
+        for _ in range(3):
+            try:
+                raise KeyError(secret)
+            except KeyError:
+                log.exception("boom %s", secret, extra={"code": "E7"})
+        await self.settle()
+        await asyncio.sleep(0.05)
+        logging.getLogger("sarfix").handlers.clear()
+        return [p for _, n, p in base.FakeTelegram.calls if n == "sendMessage" and "خطای ربات" in p["text"]]
+
+    async def test_owner_gets_one_report_without_secrets(self):
+        sent = await self.report(bots.rs.BOT_TOKEN)
+        self.assertEqual([p["chat_id"] for p in sent], [bots.rs.OWNER_ID])
+        for part in ("KeyError", "test_ui.py", "E7"):
+            self.assertIn(part, sent[0]["text"])
+        self.assertNotIn(bots.rs.BOT_TOKEN, json.dumps(sent[0]))
+
+    async def test_can_be_switched_off(self):
+        self.s.set_setting("error_reports", "0")
+        self.assertEqual(await self.report("x"), [])
+
+
+for _name in [n for n in dir(base.BotFlow) if n.startswith("test_")]:
+    setattr(ErrorReports, _name, None)
 
 
 if __name__ == "__main__":

@@ -179,7 +179,8 @@ async def execute(job_id):
         if not isinstance(e, (core.UserError, rs.NoAccess, ChannelPrivateError, UsernameNotOccupiedError,
                               UsernameInvalidError)):
             code = b.record_error(e, "دانلود", store.job(job_id)["bot_id"], job_id)
-            log.error("download job %s failed (%s): %s", job_id, code, type(e).__name__, exc_info=True)
+            log.error("download job %s failed (%s): %s", job_id, code, type(e).__name__, exc_info=True,
+                        extra={"code": code})
         text = error_text(e)
         job = store.job(job_id)
         link = job["link_id"] and store.link(job["link_id"])

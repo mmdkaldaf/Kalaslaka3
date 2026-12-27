@@ -97,7 +97,8 @@ async def on_error(update, ctx):
         return  # قطعی دریافت Update را خود کتابخانه دوباره امتحان می‌کند
     place = place_of(update)
     code = record_error(e, place, tenant(ctx))
-    log.error("error %s in %s: %s", code, place, type(e).__name__, exc_info=e)
+    log.error("error %s in %s: %s", code, place, type(e).__name__, exc_info=e,
+              extra={"code": code, "place": place})
     if not isinstance(update, Update):
         return
     if update.callback_query:
@@ -704,7 +705,7 @@ async def set_cmd(update, ctx):
     uid = update.effective_user.id
     import sarfix_settings as conf
     if parts[1] in conf.OWNER_ONLY and uid != rs.OWNER_ID:  # مقصد پول کاربران
-        raise UserError("اطلاعات واریز را فقط مالک تغییر می‌دهد.")
+        raise UserError("این تنظیم را فقط مالک تغییر می‌دهد.")
     STORE.set_setting(parts[1], parts[2] if len(parts) > 2 else "", uid)
     STORE.audit(uid, "set", parts[1])
     await update.message.reply_text("✅")
@@ -899,6 +900,8 @@ async def start_children():
 async def post_init(application):
     import sarfix_downloads as downloads
     import sarfix_notify as notices
+    import sarfix_reports as reports
+    reports.install()
     deploy.STATE["mother"] = application
     STORE.recover(CFG.files_dir)
     STORE.recover_deliveries()
