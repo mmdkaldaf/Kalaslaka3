@@ -46,6 +46,7 @@ class Cfg:
 CFG = Cfg()
 os.makedirs(CFG.files_dir, exist_ok=True)
 STORE = platform.Platform(os.path.join(CFG.data, "sarfix.db"))
+rs.use_db(STORE)
 
 
 class Gate:
@@ -90,6 +91,20 @@ class Gate:
 
 SEM = Gate(lambda: STORE.limit("max_concurrent", CFG))
 _rr = {"i": 0}
+READER_INTERVAL = float(os.environ.get("READER_MIN_INTERVAL", "3"))  # فاصله‌ی دو درخواست از یک Reader
+READER_MAX_WAIT = 30
+_next_use = {}
+
+
+async def throttle(label):
+    """درخواست‌های هر Reader پشت سر هم فرستاده نمی‌شوند تا حساب محدود یا مسدود نشود."""
+    now = time.monotonic()
+    at = max(now, _next_use.get(label, 0))
+    if at - now > READER_MAX_WAIT:
+        raise UserError("درخواست‌های Reader زیاد است؛ کمی بعد دوباره بفرست.")
+    _next_use[label] = at + READER_INTERVAL
+    if at > now:
+        await asyncio.sleep(at - now)
 INFLIGHT = {}  # مسیر فایل در حال دریافت -> حجم اعلام‌شده
 
 def log_speed(stage, nbytes, started, ok=True, **ids):
@@ -101,8 +116,10 @@ def log_speed(stage, nbytes, started, ok=True, **ids):
 
 
 REASON_TEXT = {
-    "protected": "🔒 این کانال/پیام «محافظت‌شده» است و طبق قوانین سرویس دانلودش ممکن نیست. "
-                 "(صاحب کانال می‌تواند موقتاً Restrict Saving Content را خاموش کند.)",
+    "protected": "🔒 این کانال/پیام «محافظت‌شده» است. فقط از کانال خصوصیِ ثبت‌شده‌ای دانلود می‌شود که "
+                 "حساب Reader در آن ادمین باشد.",
+    "no_reader": "برای این کانال Reader تعیین نشده است؛ به پشتیبانی بگو.",
+    "reader_off": "Reader این کانال غیرفعال یا حذف شده است؛ به پشتیبانی بگو.",
     "private_not_authorized": "🔐 این کانال خصوصی است و هنوز تأیید نشده. فعلاً فقط کانال‌های تأییدشده پشتیبانی می‌شوند.",
 }
 
@@ -201,10 +218,9 @@ async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None,
                        on_link=None, priority=1, timeout=None):
     """منطق اصلی؛ همه‌ی وابستگی‌ها تزریق می‌شوند تا قابل تست باشد.
     on_link پس از همه‌ی بررسی‌ها و پیش از پایان دریافت صدا زده می‌شود (لینک فوری)."""
-    # مالک فقط در ربات مادر دسترسی ویژه دارد (دارنده‌ی توکن ربات فرزند چت‌های آن را کنترل می‌کند)
-    is_owner = bot_id == 0 and uid == rs.OWNER_ID
+    # هیچ‌کس (مالک هم) بدون مجوز ثبت‌شده و فعال از کانال خصوصی نمی‌خواند
     granted = info["private"] and store.is_granted(info["chat"], bot_id)
-    if info["private"] and not (is_owner or granted):  # پیش از هر تماس Reader؛ وجود پیام هم لو نمی‌رود
+    if info["private"] and not granted:  # پیش از هر تماس Reader؛ وجود پیام هم لو نمی‌رود
         raise UserError(REASON_TEXT["private_not_authorized"])
     upload = info.get("file")  # فایلی که خود کاربر برای همین ربات فرستاده یا فوروارد کرده
     async with AsyncExitStack() as resources:
@@ -227,9 +243,10 @@ async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None,
         if not (msg.photo or msg.document) or not msg.file:
             raise UserError("این پیام فایل ندارد (فقط متن است).")
         protected = bool(getattr(ent, "noforwards", False) or getattr(msg, "noforwards", False))
-        ok, reason = core.decide_access(is_private=info["private"], protected=protected,
-                                        requester_id=uid, owner_id=rs.OWNER_ID if is_owner else None,
-                                        granted=granted)
+        # ادمین‌بودن Reader یعنی خود مالک/مدیر کانال این اجازه را داده است
+        admin = bool(getattr(ent, "creator", False) or getattr(ent, "admin_rights", None))
+        ok, reason = core.decide_access(is_private=info["private"], protected=protected, requester_id=uid,
+                                        owner_id=None, granted=granted, reader_admin=admin)
         if not ok:
             raise UserError(REASON_TEXT[reason])
         size = msg.file.size or cfg.unknown_size
@@ -301,7 +318,7 @@ async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None,
             else:
                 actual = os.path.getsize(path)
             # مجوز ممکن است در حین دریافت لغو شده باشد
-            if private and not (is_owner or store.is_granted(info["chat"], bot_id)):
+            if private and not store.is_granted(info["chat"], bot_id):
                 raise UserError(REASON_TEXT["private_not_authorized"])
             with store.tx():  # کسر سهمیه و آماده شدن لینک با هم، تا Restart دوباره کسر نکند
                 usage.commit(actual)
@@ -329,28 +346,63 @@ async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None,
 
 
 async def process_with_readers(info, uid, labels, cfg, store, reader, resolve, progress=None, **tenant):
-    """Readerهای فعال یکی‌یکی امتحان می‌شوند تا آن‌که عضو و سالم است پیدا شود."""
-    labels = [x for x in labels if not store.reader_disabled(x)]
-    if not labels:
-        raise UserError("Reader فعالی نیست؛ به پشتیبانی بگو.")
-    first = labels.index(pick_label(labels))
-    order = labels[first:] + labels[:first]
-    for i, label in enumerate(order):
+    """کانال خصوصی: فقط Reader تعیین‌شده برای همان مجوز، با ثبت درخواست و نتیجه.
+    لینک عمومی: Readerهای فعال یکی‌یکی امتحان می‌شوند تا آن‌که سالم است پیدا شود."""
+
+    async def attempt(label):
+        wait = store.flood_left(label)
+        if wait:
+            raise FloodWaitError(None, capture=wait)
+        await throttle(label)
+
         @asynccontextmanager
-        async def cm(label=label):
+        async def cm():
             store.reader_used(label)
             async with reader(label) as c:
                 yield c
 
         try:
             res = await process_link(info, uid, cfg, store, cm, resolve, progress, **tenant)
-            store.reader_ok(label)
-            return res
-        except (rs.NoAccess, ChannelPrivateError):  # مشکل عضویت است، نه خرابی Reader
-            if i == len(order) - 1:
-                raise
-        except (RuntimeError, FloodWaitError, ConnectionError, KeyError) as e:
+        except FloodWaitError as e:
+            store.set_flood(label, e.seconds)
             store.reader_failed(label, type(e).__name__)
+            raise
+        except ChannelPrivateError:
+            raise
+        except (RuntimeError, ConnectionError, KeyError) as e:
+            store.reader_failed(label, type(e).__name__)
+            raise
+        store.reader_ok(label)
+        return res
+
+    if info["private"]:
+        bot_id, label, result = tenant.get("bot_id", 0), None, "ok"
+        try:
+            if not store.is_granted(info["chat"], bot_id):
+                raise UserError(REASON_TEXT["private_not_authorized"])
+            label = store.reader_for(info["chat"], bot_id)
+            if not label:
+                raise UserError(REASON_TEXT["no_reader"])
+            if label not in labels or store.reader_disabled(label):
+                raise UserError(REASON_TEXT["reader_off"])
+            return await attempt(label)
+        except BaseException as e:
+            result = f"رد: {e}"[:120] if isinstance(e, UserError) else f"خطا: {type(e).__name__}"
+            raise
+        finally:
+            store.audit(uid, "private_request", f"chat={info['chat']} msg={info['msg_id']} bot={bot_id} "
+                        f"reader={label or '-'} نتیجه={result}")
+
+    labels = [x for x in labels if not store.reader_disabled(x)]
+    if not labels:
+        raise UserError("Reader فعالی نیست؛ به پشتیبانی بگو.")
+    first = labels.index(pick_label(labels))
+    order = labels[first:] + labels[:first]
+    order.sort(key=lambda x: store.flood_left(x) > 0)  # Reader محدودشده آخر
+    for i, label in enumerate(order):
+        try:
+            return await attempt(label)
+        except (rs.NoAccess, ChannelPrivateError, RuntimeError, FloodWaitError, ConnectionError, KeyError):
             if i == len(order) - 1:
                 raise
 
@@ -402,8 +454,7 @@ async def handle_dl(request: web.Request):
         now = STORE.link(link_id)
         if not now or now["state"] == "failed" or now["revoked"] or now["deleted"] or link_closed(now):
             return None
-        owner = now["bot_id"] == 0 and now["user_id"] == rs.OWNER_ID
-        if now["chat_id"] and not (owner or STORE.is_granted(now["chat_id"], now["bot_id"])):
+        if now["chat_id"] and not STORE.is_granted(now["chat_id"], now["bot_id"]):
             return None
         return now
 

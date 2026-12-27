@@ -70,9 +70,9 @@ def jalali(ts, tz_min=0):
     return f"{jy}/{jm:02d}/{jd:02d}"
 
 
-def decide_access(*, is_private, protected, requester_id, owner_id, granted):
-    """خروجی: (مجاز؟، دلیل). Protected هرگز مجاز نیست."""
-    if protected:
+def decide_access(*, is_private, protected, requester_id, owner_id, granted, reader_admin=False):
+    """خروجی: (مجاز؟، دلیل). Protected فقط برای کانال خصوصیِ مجاز که Reader ادمین آن است."""
+    if protected and not (is_private and granted and reader_admin):
         return False, "protected"
     if not is_private:
         return True, "public"
