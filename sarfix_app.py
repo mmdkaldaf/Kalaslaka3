@@ -92,6 +92,14 @@ SEM = Gate(lambda: STORE.limit("max_concurrent", CFG))
 _rr = {"i": 0}
 INFLIGHT = {}  # مسیر فایل در حال دریافت -> حجم اعلام‌شده
 
+def log_speed(stage, nbytes, started, ok=True, **ids):
+    """زمان و سرعت یک مرحله. فقط شماره‌ی کار/لینک و حجم؛ توکن، آدرس، نام فایل و IP ثبت نمی‌شوند."""
+    seconds = max(time.monotonic() - started, 1e-6)
+    log.info("speed stage=%s %s status=%s bytes=%s seconds=%.2f MB/s=%s", stage,
+             " ".join(f"{k}={v}" for k, v in ids.items()), "ok" if ok else "failed", nbytes, seconds,
+             f"{nbytes / 1024 ** 2 / seconds:.2f}" if ok else "-")
+
+
 REASON_TEXT = {
     "protected": "🔒 این کانال/پیام «محافظت‌شده» است و طبق قوانین سرویس دانلودش ممکن نیست. "
                  "(صاحب کانال می‌تواند موقتاً Restrict Saving Content را خاموش کند.)",
@@ -157,7 +165,13 @@ async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None,
         INFLIGHT[key] = size
         try:
             # تلتون ممکن است پسوند به نام اضافه کند؛ مسیر واقعی را برمی‌گرداند
-            path = await c.download_media(msg, file=path, progress_callback=progress) or path
+            started, fetched = time.monotonic(), False
+            try:
+                path = await c.download_media(msg, file=path, progress_callback=progress) or path
+                fetched = True
+            finally:  # در شکست، حجمِ تا آن لحظه رسیده ثبت می‌شود
+                log_speed("telegram_fetch", os.path.getsize(path) if os.path.exists(path) else 0, started,
+                          fetched, job=job_id)
             actual = os.path.getsize(path)
             # مجوز ممکن است در حین دریافت لغو شده باشد
             if info["private"] and not (is_owner or store.is_granted(info["chat"], bot_id)):
@@ -241,6 +255,25 @@ def requested_bytes(request, path):
     return len(range(*rng.indices(st.st_size)))
 
 
+class TimedFileResponse(web.FileResponse):
+    """FileResponse بدنه را داخل prepare می‌فرستد؛ پس زمان prepare همان زمان ارسال فایل است."""
+
+    def __init__(self, path, link_id, **kwargs):
+        super().__init__(path, **kwargs)
+        self.link_id = link_id
+
+    async def prepare(self, request):
+        if request.method == "HEAD":
+            return await super().prepare(request)
+        started, sent = time.monotonic(), False
+        try:
+            writer = await super().prepare(request)
+            sent = True
+            return writer
+        finally:
+            log_speed("link_transfer", self.content_length if sent else "-", started, sent, link=self.link_id)
+
+
 async def handle_dl(request: web.Request):
     th = core.token_hash_if_valid(request.match_info["token"], CFG.secret)
     if not th:
@@ -257,7 +290,7 @@ async def handle_dl(request: web.Request):
         raise web.HTTPGone(text=GONE[err])
     if err or not os.path.exists(row["path"]):
         raise web.HTTPNotFound()
-    return web.FileResponse(row["path"], headers={
+    return TimedFileResponse(row["path"], row["id"], headers={
         "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row["filename"]),
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
         "Content-Security-Policy": "default-src 'none'"})
