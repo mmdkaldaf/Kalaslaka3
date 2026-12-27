@@ -2,7 +2,7 @@
 """SARFIX — تیکت پشتیبانی: صفحه‌های کاربر (tk:) و پنل پشتیبانی (ta:، فقط ربات مادر).
 کاربر فقط تیکت خودش را (در همان ربات) می‌بیند و یادداشت داخلی هرگز به او نشان داده نمی‌شود.
 هر دکمه و ورودی مالکیت یا مجوز را دوباره در سرور بررسی می‌کند."""
-import time
+import os, time
 from telegram import InlineKeyboardButton as Btn, InputFile
 from telegram.error import TelegramError
 
@@ -36,17 +36,20 @@ def media_of(message):
     return kind, item.file_id
 
 
-async def send_file(bot, chat_id, m, caption=None):
+async def send_file(bot, chat_id, m, caption=None, **kwargs):
     """file_id فقط برای همان رباتی معتبر است که فایل را گرفته؛ برای ربات دیگر دوباره بارگذاری می‌شود."""
     source = b.CHILDREN.get(m["file_bot"])
     if not source:
         raise core.UserError("رباتی که پیوست را گرفته خاموش است.")
     item = m["file_id"]
     if source.bot.token != bot.token:
-        data = bytes(await (await source.bot.get_file(item)).download_as_bytearray())
-        name = {"photo": "photo.jpg", "video": "video.mp4", "document": "attachment"}[m["media_type"]]
+        remote = await source.bot.get_file(item)
+        data = bytes(await remote.download_as_bytearray())
+        name = {"photo": "photo.jpg", "video": "video.mp4",
+                "document": "attachment" + os.path.splitext(remote.file_path or "")[1]}[m["media_type"]]
         item = InputFile(data, filename=name)
-    await getattr(bot, f"send_{m['media_type']}")(chat_id, item, caption=caption or tx.t("support.attachment", number=m["ticket_id"]))
+    await getattr(bot, f"send_{m['media_type']}")(chat_id, item, caption=caption or tx.t("support.attachment", number=m["ticket_id"]),
+                                                   **kwargs)
 
 
 # ---------------- نما ----------------

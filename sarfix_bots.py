@@ -221,10 +221,14 @@ def not_own_money(actor, user_id):
         raise UserError("درخواست مالی خودت را مدیر دیگری باید بررسی کند.")
 
 
+def staff_with(permission):
+    ids = [rs.OWNER_ID] + [r["user_id"] for r in STORE.q("SELECT user_id FROM admins")]
+    return [uid for uid in dict.fromkeys(ids) if can(uid, permission)]
+
+
 async def notify_staff(permission, text):
-    for uid in [rs.OWNER_ID] + [r["user_id"] for r in STORE.q("SELECT user_id FROM admins")]:
-        if can(uid, permission):
-            await notify(0, uid, text)
+    for uid in staff_with(permission):
+        await notify(0, uid, text)
 
 
 def money(n):
@@ -267,8 +271,8 @@ async def notify(bot_id, user_id, text):
     if application:
         try:
             await application.bot.send_message(user_id, text)
-        except TelegramError:
-            pass
+        except TelegramError as e:
+            log.warning("message to %s via bot %s failed: %s: %s", user_id, bot_id, type(e).__name__, e)
 
 
 @asynccontextmanager
@@ -420,9 +424,14 @@ async def on_media(update, ctx):
         return await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
     if update.message.has_protected_content:
         raise UserError(app_core.REASON_TEXT["protected"])
-    if ask and ask[0] == "receipt":
-        import sarfix_finance as finance
-        return await finance.receive_receipt(update, ctx, ask[1])
+    import sarfix_finance as finance
+    if update.message.media_group_id and update.message.media_group_id == ctx.user_data.get("receipt_group"):
+        return  # بقیه‌ی عکس‌های همان آلبومِ رسید
+    topup_id = finance.receipt_target(update.message, tenant(ctx), update.effective_user.id, ask)
+    if topup_id:
+        return await finance.receive_receipt(update, ctx, topup_id)
+    if ask and ask[0] == "receipt":  # فاکتورش دیگر باز نیست
+        ctx.user_data.pop("ask", None)
     await downloads.enqueue(ctx.bot, tenant(ctx), update.effective_user.id,
                             downloads.upload_info(update.message.message_id))
 

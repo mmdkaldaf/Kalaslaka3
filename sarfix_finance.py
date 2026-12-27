@@ -2,16 +2,19 @@
 """SARFIX — صفحه‌های مالی: خرید با تأیید، کیف پول کاربر (w:) و پنل مالی مدیر (fin:).
 قواعد پول در sarfix_platform است. داده‌ی Callback قابل اعتماد نیست: مالکیت و مجوز هر بار بررسی می‌شود.
 ورودی متنی (مبلغ و …) در ctx.user_data["ask"] نگه داشته می‌شود و با Restart از بین می‌رود."""
-import re, secrets, time
+import logging, re, secrets, time
 from telegram import InlineKeyboardButton as Btn
+from telegram.error import TelegramError
 
 import sarfix_bots as b
 import sarfix_core as core
 import sarfix_texts as tx
 import sarfix_users as users
 
+log = logging.getLogger("sarfix.finance")
 PAGE = 8
 DAY = 86400
+RECEIPT_WINDOW = DAY  # عکسِ کاربری که فاکتور باز دارد تا این مدت رسید حساب می‌شود
 show, date = users.show, users.date
 KINDS = {"topup": "افزایش کیف پول", "purchase": "خرید اشتراک", "refund": "بازپرداخت", "adjust": "اصلاح حساب",
          "markup": "درآمد فروش ربات", "gift": "کد هدیه", "withdraw": "برداشت", "withdraw_rejected": "برگشت برداشت"}
@@ -172,6 +175,26 @@ def invoice_view(r):
                   back("w:home", tx.t("btn.back"))]
 
 
+def is_image(message):
+    doc = message.document
+    return bool(message.photo or (doc and ((doc.mime_type or "").startswith("image/")
+                or (doc.file_name or "").lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".heic")))))
+
+
+def receipt_target(message, bot_id, uid, ask):
+    """شماره‌ی فاکتوری که این فایل رسیدِ آن است، یا None (= تبدیل فایل به لینک).
+    انتظارِ رسید در حافظه است و با Restart یا زدن دکمه‌ی دیگر پاک می‌شود؛ برای تصویر از دیتابیس هم نگاه می‌کنیم."""
+    b.STORE.expire_invoices()
+    waiting = "SELECT id FROM topups WHERE bot_id = ? AND user_id = ? AND status = 'waiting' "
+    if ask and ask[0] == "receipt" and b.STORE.one(waiting + "AND id = ?", bot_id, uid, ask[1]):
+        return ask[1]
+    if not is_image(message):
+        return None
+    row = b.STORE.one(waiting + "AND created_at > ? ORDER BY paid_at DESC, id DESC",
+                      bot_id, uid, int(time.time()) - RECEIPT_WINDOW)
+    return row["id"] if row else None
+
+
 async def receive_receipt(update, ctx, topup_id):
     """متن کد پیگیری، عکس یا فایل رسید."""
     import sarfix_support as support
@@ -186,23 +209,60 @@ async def receive_receipt(update, ctx, topup_id):
         media = (*found, item.file_unique_id)
     elif len(note.strip()) < 4:
         raise core.UserError("رسید باید عکس، فایل یا کد پیگیری باشد.")
-    r = b.STORE.submit_receipt(topup_id, bot_id, uid, note, media)
+    b.STORE.invoice_paid(topup_id, bot_id, uid)  # فرستادن رسید همان «پرداخت کردم» است
+    b.STORE.submit_receipt(topup_id, bot_id, uid, note, media)
     ctx.user_data.pop("ask", None)
+    if msg.media_group_id:
+        ctx.user_data["receipt_group"] = msg.media_group_id
     await show(update, tx.t("wallet.topup_sent", number=topup_id),
                [back("w:pays", tx.t("btn.pays")), back("w:home", tx.t("btn.wallet"))])
-    await b.notify_staff("finance.approve", f"💳 رسید شارژ #{topup_id} از کاربر {uid} (ربات {bot_id}): "
-                                            f"{b.money(r['amount'])}\nپنل ← 💳 مالی ← 📥 واریزها\n"
-                                            f"/ok_topup {topup_id}  یا  /no_topup {topup_id}")
+    await announce_receipt(topup_id)
+
+
+def receipt_caption(r):
+    u = b.STORE.user(r["bot_id"], r["user_id"])
+    lines = [f"💳 رسید شارژ #{r['id']}", f"مبلغ: {b.money(r['amount'])}",
+             f"کاربر: {(u and u['first_name']) or '—'}" + (f" (@{u['username']})" if u and u["username"] else ""),
+             f"شناسه: {r['user_id']}"]
+    if u and u["phone"]:
+        lines.append(f"تلفن: {u['phone']}")
+    if r["bot_id"]:
+        lines.append(f"ربات: @{b.STORE.bot(r['bot_id'])['username']}")
+    if r["note"]:
+        lines.append(f"کد پیگیری / توضیح: {r['note']}")
+    return "\n".join(lines)
+
+
+async def deliver_receipt(bot, chat_id, r, **kwargs):
+    """عکس یا فایل رسید با مشخصات؛ رسید متنی فقط پیام است."""
+    import sarfix_support as support
+    if not r["receipt_file"]:
+        return await bot.send_message(chat_id, receipt_caption(r), **kwargs)
+    await support.send_file(bot, chat_id, {"file_bot": r["bot_id"], "file_id": r["receipt_file"],
+                                           "media_type": r["receipt_type"]}, caption=receipt_caption(r), **kwargs)
+
+
+async def announce_receipt(topup_id):
+    """رسید تازه برای مالک و مدیران مالی. شکست ارسال لاگ و ثبت می‌شود و درخواست در فهرست می‌ماند."""
+    r = b.STORE.one("SELECT * FROM topups WHERE id = ?", topup_id)
+    application = b.CHILDREN.get(0)
+    if not application:
+        return log.error("receipt #%s not sent: mother bot is not running", topup_id)
+    for admin in b.staff_with("finance.approve"):
+        try:
+            await deliver_receipt(application.bot, admin, r)
+        except (TelegramError, core.UserError) as e:
+            code = b.record_error(e, "ارسال رسید به مدیر")
+            log.error("receipt #%s not delivered to %s (%s): %s: %s", topup_id, admin, code, type(e).__name__, e)
+            await b.notify(0, admin, f"⚠️ رسید #{topup_id} ارسال نشد (کد {code}).\n{receipt_caption(r)}\n"
+                                     "پنل ← 💳 مالی ← 📥 واریزها")
 
 
 async def send_receipt(update, ctx, rid):
-    import sarfix_support as support
     r = b.STORE.one("SELECT * FROM topups WHERE id = ?", rid)
     if not r or not r["receipt_file"]:
         raise core.UserError("رسید پیدا نشد.")
-    await support.send_file(ctx.bot, update.effective_chat.id,
-                            {"file_bot": r["bot_id"], "file_id": r["receipt_file"], "media_type": r["receipt_type"]},
-                            caption=f"رسید واریز #{rid} · {b.money(r['amount'])} · کاربر {r['user_id']}")
+    await deliver_receipt(ctx.bot, update.effective_chat.id, r)
 
 
 # ---------------- کیف پول کاربر ----------------

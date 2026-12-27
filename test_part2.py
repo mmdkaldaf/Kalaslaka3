@@ -337,5 +337,64 @@ for _name in [n for n in dir(Bots) if n.startswith("test_")]:
     setattr(TopUp, _name, None)
 
 
+class Receipts(TopUp):
+    PHOTO = [{"file_id": "p", "file_unique_id": "pu", "width": 1, "height": 1}]
+
+    def to_admin(self, method):
+        return [p for _, name, p in tp.FakeTelegram.calls if name == method and str(p.get("chat_id")) == "1"]
+
+    async def test_admin_gets_photo_with_user_and_amount(self):
+        await self.invoice()
+        await self.press(self.mother, 5, "w:paid:1")
+        out = await self.send_file(self.mother, 5, photo=self.PHOTO)
+        self.assertIn("رسید ثبت شد", out)
+        self.assertNotIn("/d/", out)
+        caption = self.to_admin("sendPhoto")[0]["caption"]
+        for part in ("50,000", "شناسه: 5", "کاربر: u"):
+            self.assertIn(part, caption)
+
+    async def test_image_without_paid_button_or_after_restart_is_a_receipt(self):
+        await self.invoice()
+        self.mother.user_data[5].clear()
+        out = await self.send_file(self.mother, 5, document={"file_id": "d", "file_unique_id": "du",
+                                                              "mime_type": "image/png", "file_name": "s.png"})
+        self.assertNotIn("/d/", out)
+        self.assertEqual(self.status(), "pending")
+        self.assertEqual(len(self.to_admin("sendDocument")), 1)
+
+    async def test_other_files_and_users_without_invoice_still_get_links(self):
+        with mock.patch.object(downloads.rs, "load", lambda: {}):
+            await self.say(self.mother, 6, "/start")
+            self.assertIn("/d/", await self.send_file(self.mother, 6, photo=self.PHOTO))
+            await self.invoice()
+            self.assertIn("/d/", await self.send_file(self.mother, 5))  # سند غیرتصویری بدون «پرداخت کردم»
+        self.assertEqual(self.status(), "waiting")
+
+    async def test_same_caption_from_two_users_is_not_a_duplicate(self):
+        for uid, unique in ((5, "a"), (6, "b")):
+            await self.invoice(uid=uid)
+            await self.send_file(self.mother, uid, caption="رسید",
+                                 photo=[{**self.PHOTO[0], "file_unique_id": unique}])
+        self.assertEqual((self.status(1), self.status(2)), ("pending", "pending"))
+
+    async def test_album_does_not_turn_into_links(self):
+        await self.invoice()
+        await self.send_file(self.mother, 5, media_group_id="g", photo=self.PHOTO)
+        self.assertNotIn("/d/", await self.send_file(self.mother, 5, media_group_id="g", photo=self.PHOTO))
+
+    async def test_delivery_failure_is_logged_and_request_kept(self):
+        from telegram.error import Forbidden
+        await self.invoice()
+        with mock.patch.object(type(self.mother.bot), "send_photo", side_effect=Forbidden("blocked")), \
+                self.assertLogs("sarfix.finance", "ERROR"):
+            await self.send_file(self.mother, 5, photo=self.PHOTO)
+        self.assertEqual(self.status(), "pending")
+        self.assertTrue(any("ارسال نشد" in p.get("text", "") for p in self.to_admin("sendMessage")))
+
+
+for _name in [n for n in dir(TopUp) if n.startswith("test_") and n in TopUp.__dict__]:
+    setattr(Receipts, _name, None)
+
+
 if __name__ == "__main__":
     unittest.main()

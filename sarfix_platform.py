@@ -523,7 +523,8 @@ class Platform(core.Store):
                 raise core.UserError("این فاکتور دیگر باز نیست.")
             self._not_too_many(bot_id, user_id)
             used = "SELECT 1 FROM topups WHERE id != ? AND status IN ('pending','approved') AND "
-            if (note and self.one(used + "note = ?", topup_id, note)) or (
+            # زیرنویس عکس («رسید» و …) بین کاربران تکرار می‌شود؛ کد پیگیری فقط در رسید متنی یکتاست
+            if (note and not media and self.one(used + "note = ?", topup_id, note)) or (
                     unique and self.one(used + "receipt_uid = ?", topup_id, unique)):
                 raise core.UserError("این رسید قبلاً ثبت شده است.")
             self.db.execute("UPDATE topups SET status = 'pending', note = ?, receipt_type = ?, receipt_file = ?, "
