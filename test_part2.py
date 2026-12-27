@@ -460,5 +460,42 @@ for _name in [n for n in dir(TopUp) if n.startswith("test_") and n in TopUp.__di
     setattr(Receipts, _name, None)
 
 
+class Backup(tp.BotFlow):
+    def documents(self):
+        return [p for _, n, p in tp.FakeTelegram.calls if n == "sendDocument"]
+
+    async def test_owner_gets_encrypted_file_and_restores_it(self):
+        import sarfix_backup as backup
+        await self.say(self.mother, 5, "/start")
+        name, data = backup.pack(bots.backup())
+        self.assertNotIn(b"SQLite format", data)
+        self.assertNotIn(bots.rs.BOT_TOKEN.encode(), data)
+        await self.say(self.mother, 6, "/start")
+        self.assertIn("کاربران: 1", backup.inspect(data))
+        await backup.restore(data, 1)
+        self.assertIsNotNone(self.s.user(0, 5))
+        self.assertIsNone(self.s.user(0, 6))  # بعد از پشتیبان ساخته شده بود
+        with self.assertRaises(Exception):
+            backup.inspect(b"junk")
+
+    async def test_daily_run_sends_to_owner_once(self):
+        await bots.backup_once()
+        sent = self.documents()
+        self.assertEqual([p["chat_id"] for p in sent], [bots.rs.OWNER_ID])
+        self.assertTrue(self.s.one("SELECT 1 FROM audit WHERE action = 'backup_auto'"))
+
+    async def test_restore_screens_are_owner_only(self):
+        self.s.set_role(50, "admin", 1)
+        self.s.db.execute("UPDATE admins SET permissions = 'system.backup' WHERE user_id = 50")
+        await self.press(self.mother, 50, "p:rst")
+        self.assertNotIn("p_restore", str(self.mother.user_data.get(50)))
+        text, _ = await self.press(self.mother, 1, "p:rst")
+        self.assertIn(".backup", text)
+
+
+for _name in [n for n in dir(tp.BotFlow) if n.startswith("test_")]:
+    setattr(Backup, _name, None)
+
+
 if __name__ == "__main__":
     unittest.main()

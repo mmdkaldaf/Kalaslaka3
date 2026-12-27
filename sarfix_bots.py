@@ -425,6 +425,9 @@ async def on_media(update, ctx):
     import sarfix_downloads as downloads
     import sarfix_support as support
     ask = ctx.user_data.get("ask")
+    if ask and ask[0] == "p_restore" and tenant(ctx) == 0 and update.effective_user.id == rs.OWNER_ID:
+        import sarfix_backup
+        return await sarfix_backup.on_file(update, ctx)
     if ask and ask[0].startswith(("t_", "bc_")):
         ctx.user_data.pop("ask")
         return await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
@@ -748,6 +751,9 @@ async def backup_cmd(update, ctx):
     path = backup()
     STORE.audit(update.effective_user.id, "backup", os.path.basename(path))
     await update.message.reply_text(f"✅ {os.path.basename(path)}")
+    if update.effective_user.id == rs.OWNER_ID:
+        import sarfix_backup
+        await sarfix_backup.send(path)
 
 
 # ---------------- کارهای پس‌زمینه ----------------
@@ -766,8 +772,11 @@ def latest_backup():
 
 
 async def backup_once():
+    """پشتیبان روی Volume و نسخه‌ی رمزشده برای مالک."""
+    import sarfix_backup
+    STORE.audit(0, "backup_auto", "")  # تلاش ثبت می‌شود تا ری‌استارت‌ها دوباره نفرستند
     try:
-        backup()
+        await sarfix_backup.send(backup())
     except Exception as e:
         log.exception("backup failed")
         code = record_error(e, "پشتیبان‌گیری خودکار")
@@ -775,9 +784,11 @@ async def backup_once():
 
 
 async def backup_loop():
-    while True:
-        await backup_once()
-        await asyncio.sleep(86400)
+    while True:  # روزی یک‌بار، حتی اگر سرویس چند بار ری‌استارت شود
+        if not STORE.one("SELECT 1 FROM audit WHERE action = 'backup_auto' AND created_at > ?",
+                         int(time.time()) - 86400):
+            await backup_once()
+        await asyncio.sleep(3600)
 
 
 async def send_due(limit=20):

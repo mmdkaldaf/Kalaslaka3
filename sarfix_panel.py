@@ -7,6 +7,7 @@ from telegram import InlineKeyboardButton as Btn
 from telegram.error import TelegramError
 
 import reader_setup_bot as rs
+import sarfix_backup as backup_files
 import sarfix_bots as b
 import sarfix_core as core
 import sarfix_texts as tx
@@ -518,7 +519,7 @@ NEEDS = {"dash": "reports.view", "bots": ("bots.view", "bots.manage"), "bot": ("
          "bk": "system.backup", "bky": "system.backup", "find": "users.view", "job": "downloads.manage", "ud": "users.view",
          "act": "users.view", "note": "users.note", "msg": "broadcast.send",
          "q": "plans.manage", "cpl": "plans.manage", "cp": "plans.manage", "cpy": "plans.manage"}
-OWNER_ONLY = {"sec", "secint", "secrt", "secerr", "dep", "depurl"}
+OWNER_ONLY = {"sec", "secint", "secrt", "secerr", "dep", "depurl", "rst", "rsty", "rstn"}
 
 
 @b.need()
@@ -613,12 +614,28 @@ async def on_panel(update, ctx):
         elif action == "slog":
             view = settings_log()
         elif action == "bk":
-            view = ("از دیتابیس و Readerها پشتیبان گرفته شود؟",
-                    [[Btn("بله", callback_data="p:bky")], HOME])
+            view = ("از دیتابیس و Readerها پشتیبان گرفته شود؟\nهر روز هم خودکار گرفته و نسخه‌ی رمزشده‌اش برای "
+                    "مالک فرستاده می‌شود.", [[Btn("بله", callback_data="p:bky")], HOME])
+            if actor == b.rs.OWNER_ID:
+                view[1].insert(1, [Btn("♻️ بازیابی از فایل", callback_data="p:rst")])
         elif action == "bky":
             name = os.path.basename(b.backup())
             b.STORE.audit(actor, "backup", name)
             view = (f"✅ {name}", [HOME])
+            if actor == b.rs.OWNER_ID:
+                await backup_files.send(os.path.join(b.BACKUP_DIR, name))
+        elif action == "rst":
+            return await ask(update, ctx, ("p_restore",),
+                             "فایل ‎.backup را همین‌جا بفرست. پیش از جایگزینی تأیید می‌گیرم.", "p:bk")
+        elif action == "rsty":
+            data = ctx.user_data.pop("restore", None)
+            if not data:
+                raise core.UserError("فایل را دوباره بفرست.")
+            await backup_files.restore(data, actor)
+            view = ("✅ پشتیبان بازیابی شد.", [HOME])
+        elif action == "rstn":
+            ctx.user_data.pop("restore", None)
+            view = ("بازیابی لغو شد.", [HOME])
         elif action == "find":
             return await ask(update, ctx, ("p_find",), "شناسه‌ی عددی یا @نام کاربر را بفرست. مثال: 123456789 یا @ali", "adm:users:all:0")
         elif action == "job":
@@ -660,7 +677,8 @@ async def on_panel(update, ctx):
 
 
 INPUT_NEEDS = {"p_ch": "channels.manage", "p_ex": "finance.approve", "p_set": "settings.manage",
-               "p_find": "users.view", "p_job": "downloads.manage", "p_note": "users.note", "p_msg": "broadcast.send", "p_quota": "plans.manage"}
+               "p_find": "users.view", "p_job": "downloads.manage", "p_note": "users.note", "p_msg": "broadcast.send", "p_quota": "plans.manage",
+               "p_restore": "system.backup"}
 
 
 async def on_input(update, ctx, state):
@@ -670,6 +688,8 @@ async def on_input(update, ctx, state):
     if b.tenant(ctx) != 0 or not b.can(uid, INPUT_NEEDS[kind]):
         raise core.UserError("مجوز این کار را نداری.")
     try:
+        if kind == "p_restore":
+            raise core.UserError("فایل ‎.backup را بفرست، نه متن.")
         if kind == "p_ch":
             parts = text.split()
             try:
