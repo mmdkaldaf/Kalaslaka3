@@ -468,6 +468,68 @@ class Platform(core.Store):
             return self.db.execute("INSERT INTO topups (bot_id, user_id, amount, note, created_at) VALUES (?,?,?,?,?)",
                                    (bot_id, user_id, amount, note, int(time.time()))).lastrowid
 
+    # شارژ مرحله‌ای: waiting (فاکتور) ← pending (رسید رسید) ← approved/rejected. فقط pending قابل تأیید است.
+    def expire_invoices(self, now=None):
+        """فاکتوری که تا پایان مهلت «پرداخت کردم» نخورده منقضی می‌شود."""
+        now = int(now or time.time())
+        self.db.execute("UPDATE topups SET status = 'expired', decided_at = ? WHERE status = 'waiting' "
+                        "AND paid_at IS NULL AND expires_at <= ?", (now, now))
+
+    def _not_too_many(self, bot_id, user_id):
+        if self.one("SELECT COUNT(*) c FROM topups WHERE bot_id = ? AND user_id = ? AND status = 'pending'",
+                    bot_id, user_id)["c"] >= 3:
+            raise core.UserError("چند درخواست در انتظار داری؛ صبر کن بررسی شوند.")
+
+    def new_invoice(self, bot_id, user_id, amount, method, minutes=30, now=None):
+        now = int(now or time.time())
+        if not 0 < amount <= MAX_AMOUNT:
+            raise core.UserError("مبلغ نامعتبر")
+        with self.tx():
+            self.expire_invoices(now)
+            self._not_too_many(bot_id, user_id)
+            # هر کاربر فقط یک فاکتور باز؛ آن‌که «پرداخت کردم» خورده می‌ماند چون شاید پولش واریز شده
+            self.db.execute("UPDATE topups SET status = 'cancelled', decided_at = ? WHERE bot_id = ? AND "
+                            "user_id = ? AND status = 'waiting' AND paid_at IS NULL", (now, bot_id, user_id))
+            if self.one("SELECT COUNT(*) c FROM topups WHERE bot_id = ? AND user_id = ? AND status = 'waiting'",
+                        bot_id, user_id)["c"] >= 3:
+                raise core.UserError("چند درخواست در انتظار داری؛ صبر کن بررسی شوند.")
+            return self.db.execute(
+                "INSERT INTO topups (bot_id, user_id, amount, note, status, created_at, method, expires_at) "
+                "VALUES (?,?,?,'','waiting',?,?,?)",
+                (bot_id, user_id, amount, now, method, now + minutes * 60)).lastrowid
+
+    def invoice(self, topup_id, bot_id, user_id, now=None):
+        """فاکتور باز همین کاربر، یا UserError."""
+        self.expire_invoices(now)
+        row = self.one("SELECT * FROM topups WHERE id = ? AND bot_id = ? AND user_id = ?", topup_id, bot_id, user_id)
+        if row and row["status"] == "expired":
+            raise core.UserError("مهلت این فاکتور تمام شده است.")
+        if not row or row["status"] != "waiting":
+            raise core.UserError("این فاکتور دیگر باز نیست.")
+        return row
+
+    def invoice_paid(self, topup_id, bot_id, user_id, now=None):
+        now = int(now or time.time())
+        self.invoice(topup_id, bot_id, user_id, now)
+        self.db.execute("UPDATE topups SET paid_at = COALESCE(paid_at, ?) WHERE id = ?", (now, topup_id))
+
+    def submit_receipt(self, topup_id, bot_id, user_id, note="", media=None):
+        """media = (نوع، file_id، file_unique_id)."""
+        note = note.strip()[:200]
+        kind, file_id, unique = media or (None, None, None)
+        with self.tx():
+            row = self.invoice(topup_id, bot_id, user_id)
+            if row["paid_at"] is None:
+                raise core.UserError("این فاکتور دیگر باز نیست.")
+            self._not_too_many(bot_id, user_id)
+            used = "SELECT 1 FROM topups WHERE id != ? AND status IN ('pending','approved') AND "
+            if (note and self.one(used + "note = ?", topup_id, note)) or (
+                    unique and self.one(used + "receipt_uid = ?", topup_id, unique)):
+                raise core.UserError("این رسید قبلاً ثبت شده است.")
+            self.db.execute("UPDATE topups SET status = 'pending', note = ?, receipt_type = ?, receipt_file = ?, "
+                            "receipt_uid = ? WHERE id = ?", (note, kind, file_id, unique, topup_id))
+        return row
+
     def decide_topup(self, topup_id, approve, admin):
         with self.tx():
             row = self.one("SELECT * FROM topups WHERE id = ? AND status = 'pending'", topup_id)
@@ -483,7 +545,7 @@ class Platform(core.Store):
 
     def cancel_topup(self, topup_id, bot_id, user_id):
         if not self.db.execute("UPDATE topups SET status = 'cancelled', decided_at = ? WHERE id = ? AND bot_id = ? "
-                               "AND user_id = ? AND status = 'pending'",
+                               "AND user_id = ? AND status IN ('pending','waiting')",
                                (int(time.time()), topup_id, bot_id, user_id)).rowcount:
             raise core.UserError("درخواست در انتظاری با این شماره نیست.")
 
