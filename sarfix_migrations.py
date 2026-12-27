@@ -192,6 +192,7 @@ CREATE TABLE ui_menu (menu TEXT NOT NULL, key TEXT NOT NULL, position INTEGER NO
 # پارت ۲ (فقط افزایشی)
 V11 = """
 ALTER TABLE bots ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN phone TEXT;
 """
 
 MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11]

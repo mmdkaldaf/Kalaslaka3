@@ -102,6 +102,17 @@ class Platform(core.Store):
                         "WHERE bot_id = ? AND user_id = ?",
                         ((first_name or "")[:64], username, int(time.time()), bot_id, user_id))
 
+    def set_phone(self, bot_id, user_id, phone):
+        self.db.execute("UPDATE users SET phone = ? WHERE bot_id = ? AND user_id = ?", (phone, bot_id, user_id))
+
+    def account_counts(self, bot_id, user_id):
+        """خرید پلن، فاکتور پرداخت‌شده (واریز تأییدشده) و زیرمجموعه."""
+        def count(sql):
+            return self.one(sql, bot_id, user_id)[0]
+        return {"purchases": count("SELECT COUNT(*) FROM purchases WHERE bot_id = ? AND user_id = ? AND status = 'paid'"),
+                "invoices": count("SELECT COUNT(*) FROM topups WHERE bot_id = ? AND user_id = ? AND status = 'approved'"),
+                "referrals": count("SELECT COUNT(*) FROM users WHERE bot_id = ? AND referrer_id = ?")}
+
     def user(self, bot_id, user_id):
         return self.one("SELECT * FROM users WHERE bot_id = ? AND user_id = ?", bot_id, user_id)
 
