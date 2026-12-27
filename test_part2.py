@@ -436,6 +436,26 @@ class Decisions(Receipts):
 
 for _name in [n for n in Receipts.__dict__ if n.startswith("test_")]:
     setattr(Decisions, _name, None)
+class Revoke(Flow):
+    async def test_revoke_by_button_needs_permission_and_confirmation(self):
+        await self.say(self.mother, 5, "/start")
+        with mock.patch.object(downloads.rs, "load", lambda: {}):
+            await self.send_file(self.mother, 5)
+        usable = lambda: downloads.usable(1)
+        self.assertIn("adm:rv:1", (await self.press(self.mother, 1, "adm:dj:1"))[1])
+        await self.press(self.mother, 5, "adm:rvy:1")  # کاربر عادی
+        await self.say(self.mother, 1, "/revoke 1")
+        self.assertIn("adm:rvy:1", (await self.press(self.mother, 1, "adm:rv:1"))[1])
+        self.assertTrue(usable())
+        tp.FakeTelegram.calls.clear()
+        await self.press(self.mother, 5, "rep:1")
+        report = next(p for _, n, p in tp.FakeTelegram.calls if n == "sendMessage" and str(p["chat_id"]) == "1")
+        self.assertEqual(tp.callbacks(report), ["adm:rv:1"])
+        self.assertIn("باطل و فایل حذف شد", (await self.press(self.mother, 1, "adm:rvy:1"))[0])
+        self.assertFalse(usable())
+        self.assertIn("قبلاً", (await self.press(self.mother, 1, "adm:rvy:1"))[0])
+
+
 for _name in [n for n in dir(TopUp) if n.startswith("test_") and n in TopUp.__dict__]:
     setattr(Receipts, _name, None)
 

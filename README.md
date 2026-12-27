@@ -89,7 +89,7 @@ SQLite و فایل‌ها روی Volume مسیر `/data`، وب‌سرور aioht
 /discount کد درصد تعداد    /refund شماره‌خرید
 /pending /ok_wd N /no_wd N
 /approve لینک‌یاشناسه [شماره‌ربات]   /unapprove شناسه   /grants
-/allbots /ban N /unban N /block کاربر /unblock کاربر /revoke شماره‌لینک
+/allbots /ban N /unban N /block کاربر /unblock کاربر
 /set کلید مقدار /settings /setlog /finduser /note /addadmin /broadcast مقصد [+دقیقه] متن /backup
 /readers /addreader /join
 ```

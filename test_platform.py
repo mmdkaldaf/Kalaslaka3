@@ -713,7 +713,8 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
             while queue:
                 data = queue.pop()
                 once = next((p for p in ("dl:retry:", "adm:dr:") if data.startswith(p)), None)
-                if data.startswith("fin:pdely"):  # حذف پلن بقیه‌ی دکمه‌های آن را کهنه می‌کند؛ در FinanceFlow آزموده می‌شود
+                # حذف پلن و ابطال لینک بقیه‌ی دکمه‌ها را کهنه می‌کنند؛ جدا آزموده می‌شوند
+                if data.startswith(("fin:pdely", "adm:rvy:")):
                     continue
                 if data in seen or (once and any(d.startswith(once) for d in seen)):  # هر تکرار، کار تازه می‌سازد
                     continue

@@ -226,9 +226,9 @@ def staff_with(permission):
     return [uid for uid in dict.fromkeys(ids) if can(uid, permission)]
 
 
-async def notify_staff(permission, text):
+async def notify_staff(permission, text, **kwargs):
     for uid in staff_with(permission):
-        await notify(0, uid, text)
+        await notify(0, uid, text, **kwargs)
 
 
 def money(n):
@@ -449,6 +449,7 @@ async def on_cancel_button(update, ctx):
 
 @handler
 async def on_report(update, ctx):
+    import sarfix_downloads as downloads
     q = update.callback_query
     lid, uid = int(q.data.split(":")[1]), update.effective_user.id
     if not STORE.one("SELECT 1 FROM links WHERE id = ? AND bot_id = ? AND user_id = ?", lid, tenant(ctx), uid):
@@ -456,7 +457,8 @@ async def on_report(update, ctx):
     if not STORE.add_report_once(lid, uid):
         return await q.answer(tx.t("dl.already_reported")[:200], show_alert=True)
     await q.answer(tx.t("dl.reported")[:200], show_alert=True)
-    await notify_staff("downloads.manage", f"🚩 گزارش لینک #{lid} از کاربر {uid}\nحذف: /revoke {lid}")
+    await notify_staff("downloads.manage", f"🚩 گزارش لینک #{lid} از کاربر {uid}",
+                       reply_markup=InlineKeyboardMarkup([[downloads.revoke_button(lid)]]))
 
 
 # ---------------- مدیریت ربات فرزند ----------------
@@ -518,7 +520,7 @@ ADMIN_HELP = (
     ("users.view", "/finduser شناسه‌یا@نام"),
     ("users.note", "/note شماره‌ربات کاربر متن"),
     ("users.block", "/block کاربر · /unblock کاربر"),
-    ("downloads.manage", "/revoke لینک · دکمه‌ی «📥 دانلودها»"),
+    ("downloads.manage", "ابطال لینک: دکمه‌ی «📥 دانلودها» یا دکمه‌ی زیر گزارش"),
     ("settings.manage", "/settings دیدن تنظیمات · /setlog تاریخچه (تغییر از دکمه‌ی «⚙️ تنظیمات»)"),
     ("broadcast.send", "/broadcast مقصد [+دقیقه] متن"),
     ("system.backup", "/backup"),
@@ -691,16 +693,6 @@ def block(value):
     return fn
 
 
-@need("downloads.manage")
-async def revoke_cmd(update, ctx):
-    row = STORE.revoke(int(ctx.args[0]))
-    if not row:
-        raise UserError("لینک پیدا نشد.")
-    app_core.purge(row)
-    STORE.audit(update.effective_user.id, "revoke", row["id"])
-    await update.message.reply_text(f"✅ لینک #{row['id']} باطل و فایل حذف شد.")
-
-
 @need("settings.manage")
 async def set_cmd(update, ctx):
     parts = update.message.text.split(None, 2)
@@ -828,7 +820,7 @@ def add_handlers(application, bot_id):
             "setplan": setplan, "discount": discount_cmd, "refund": refund_cmd, "pending": pending_cmd,
             "ok_wd": decision(True), "no_wd": decision(False), "approve": approve_cmd,
             "unapprove": unapprove_cmd, "grants": grants_cmd, "allbots": allbots, "ban": ban(1), "unban": ban(0),
-            "block": block(True), "unblock": block(False), "revoke": revoke_cmd, "set": set_cmd,
+            "block": block(True), "unblock": block(False), "set": set_cmd,
             "settings": settings_cmd, "setlog": setlog_cmd, "broadcast": broadcast_cmd, "backup": backup_cmd,
             "finduser": users.finduser_cmd, "note": users.note_cmd, "addadmin": users.addadmin_cmd})
         buttons.update({"newbot": mine.new_bot, "mybots": mine.mybots})

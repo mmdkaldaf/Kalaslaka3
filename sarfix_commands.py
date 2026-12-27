@@ -28,7 +28,7 @@ STAFF = (
     ("channels.manage", "approve", "تأیید کانال خصوصی"), ("channels.manage", "unapprove", "برداشتن مجوز کانال"),
     ("channels.manage", "grants", "کانال‌های تأییدشده"),
     ("bots.view", "allbots", "همه‌ی ربات‌ها"), ("bots.manage", "ban", "مسدودکردن ربات"),
-    ("bots.manage", "unban", "آزادکردن ربات"), ("downloads.manage", "revoke", "باطل‌کردن لینک دانلود"),
+    ("bots.manage", "unban", "آزادکردن ربات"),
     ("settings.manage", "set", "تغییر یک تنظیم"), ("settings.manage", "settings", "دیدن تنظیمات"),
     ("settings.manage", "setlog", "تاریخچه‌ی تنظیمات"), ("broadcast.send", "broadcast", "پیام همگانی"),
     ("system.backup", "backup", "پشتیبان‌گیری"))
