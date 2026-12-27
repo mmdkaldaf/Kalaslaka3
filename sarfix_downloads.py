@@ -62,8 +62,10 @@ async def say(job_id, text, buttons=None):
         try:
             await application.bot.edit_message_text(text, chat_id=job["user_id"], message_id=job["status_msg"],
                                                     reply_markup=buttons, disable_web_page_preview=True)
+            return True
         except TelegramError:
             pass
+    return False
 
 
 def new_link(link_id):
@@ -207,9 +209,12 @@ async def attempt(job):
 
 async def finish_ok(job_id, row, url):
     b.STORE.finish_job(job_id, "done", row["size"], row["filename"])
-    await say(job_id, ready_text(row, url), Markup([
+    started = time.monotonic()
+    sent = await say(job_id, ready_text(row, url), Markup([
         [Btn(tx.t("btn.details"), callback_data=f"dl:j:{job_id}"),
          Btn(tx.t("btn.report"), callback_data=f"rep:{row['id']}")]]))
+    log.info("speed stage=link_message job=%s link=%s status=%s seconds=%.2f", job_id, row["id"],
+             "ok" if sent else "failed", time.monotonic() - started)
     job = b.STORE.job(job_id)
     await b.alert("download_done", job["bot_id"], job["user_id"], tx.t("notice.download_done", number=job_id))
 
