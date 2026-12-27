@@ -23,7 +23,7 @@ def date(ts):
     return time.strftime("%Y-%m-%d", time.gmtime(ts)) if ts else "—"
 
 
-ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:")
+ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:", "rc:")
 MAIN_MENU = "🏠 منوی اصلی"
 
 
@@ -358,7 +358,7 @@ def audit_view(page):
 # ---------------- مسیریاب دکمه‌های مدیریت ----------------
 SUSPEND = {1: "۱ روزه", 7: "۷ روزه"}
 NEEDS = {"users": "users.view", "u": "users.view", "blk": "users.block", "sus": "users.block", "audit": "audit.view",
-         **{a: "downloads.manage" for a in ("dl", "dj", "dc", "dr", "disk", "clean")}}
+         **{a: "downloads.manage" for a in ("dl", "dj", "dc", "dr", "rv", "rvy", "disk", "clean")}}
 OWNER_ONLY = {"staff", "a", "role", "roles", "perm", "del", "delok", "rd", "rdc", "rdt", "rdd", "rddok"}
 
 

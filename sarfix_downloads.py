@@ -179,7 +179,8 @@ async def execute(job_id):
         if not isinstance(e, (core.UserError, rs.NoAccess, ChannelPrivateError, UsernameNotOccupiedError,
                               UsernameInvalidError)):
             code = b.record_error(e, "دانلود", store.job(job_id)["bot_id"], job_id)
-            log.error("download job %s failed (%s): %s", job_id, code, type(e).__name__, exc_info=True)
+            log.error("download job %s failed (%s): %s", job_id, code, type(e).__name__, exc_info=True,
+                        extra={"code": code})
         text = error_text(e)
         job = store.job(job_id)
         link = job["link_id"] and store.link(job["link_id"])
@@ -437,8 +438,10 @@ def admin_job(job_id):
         raise core.UserError("دانلود پیدا نشد.")
     lines = job_lines(job) + [f"کاربر: {job['user_id']} · ربات {job['bot_id']} · تلاش: {job['attempts']}"]
     if job["link_id"]:
-        lines.append(f"لینک #{job['link_id']} (ابطال: /revoke {job['link_id']})")
+        lines.append(f"لینک #{job['link_id']}" + ("" if usable(job["link_id"]) else " (باطل یا پاک شده)"))
     buttons = []
+    if job["link_id"] and usable(job["link_id"]):
+        buttons.append([revoke_button(job["link_id"])])
     if job["status"] == "running":
         buttons.append([Btn("✖️ لغو", callback_data=f"adm:dc:{job_id}"),
                         Btn("🔄 تازه‌سازی", callback_data=f"adm:dj:{job_id}")])
@@ -446,6 +449,28 @@ def admin_job(job_id):
         buttons.append([Btn("🔁 تلاش دوباره برای کاربر", callback_data=f"adm:dr:{job_id}")])
     buttons.append([Btn("↩️ دانلودها", callback_data="adm:dl:active:0")])
     return "\n".join(lines), buttons
+
+
+def usable(link_id):
+    row = b.STORE.link(link_id)
+    return bool(row and not row["revoked"] and not row["deleted"])
+
+
+def revoke_button(link_id):
+    return Btn("🚫 باطل‌کردن لینک", callback_data=f"adm:rv:{link_id}")
+
+
+def revoke_view(actor, link_id, confirmed):
+    done = [[Btn("↩️ دانلودها", callback_data="adm:dl:active:0")]]
+    if not usable(link_id):
+        return f"لینک #{link_id} پیدا نشد یا قبلاً باطل شده است.", done
+    if not confirmed:
+        row = b.STORE.link(link_id)
+        return (f"لینک #{link_id} باطل و فایلش حذف شود؟ برگشت ندارد.\nکاربر {row['user_id']} · ربات {row['bot_id']}",
+                [[Btn("بله، باطل شود", callback_data=f"adm:rvy:{link_id}")]] + done)
+    b.app_core.purge(b.STORE.revoke(link_id))
+    b.STORE.audit(actor, "revoke", link_id)
+    return f"✅ لینک #{link_id} باطل و فایل حذف شد.", done
 
 
 def disk_view(note=""):
@@ -484,7 +509,7 @@ def readers_view(note=""):
     return "\n".join(lines), buttons + [BACK]
 
 
-ADMIN_ACTIONS = {"dl", "dj", "dc", "dr", "disk", "clean", "rd", "rdc", "rdt", "rdd", "rddok"}
+ADMIN_ACTIONS = {"rv", "rvy", "dl", "dj", "dc", "dr", "disk", "clean", "rd", "rdc", "rdt", "rdd", "rddok"}
 
 
 async def admin_action(actor, action, args):
@@ -506,6 +531,8 @@ async def admin_action(actor, action, args):
         new = await enqueue(application.bot, job["bot_id"], job["user_id"], info_of(job))
         store.audit(actor, "job_retry", f"{job['id']} -> {new}")
         return admin_job(new)
+    if action in ("rv", "rvy"):
+        return revoke_view(actor, int(args[0]), action == "rvy")
     if action == "disk":
         return disk_view()
     if action == "clean":

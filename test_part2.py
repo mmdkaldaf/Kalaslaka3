@@ -1,5 +1,5 @@
 """تست‌های پارت ۲ (مرحله‌های ۵ تا ۸) با همان Bot API ساختگیِ test_platform."""
-import os, unittest
+import asyncio, os, unittest
 from types import SimpleNamespace as NS
 from unittest import mock
 
@@ -275,7 +275,7 @@ class TopUp(Bots):
         self.assertIn("sendPhoto", [c[1] for c in tp.FakeTelegram.calls])
         await self.press(self.mother, 1, "fin:ty:1:1")
         await self.press(self.mother, 1, "fin:ty:1:1")
-        await self.say(self.mother, 1, "/ok_topup 1")
+        await self.press(self.mother, 1, "rc:ok:1")
         self.assertEqual(self.s.balance(0, 5), 50000)
         self.assertTrue(any(str(c[2].get("chat_id")) == "5" and "تأیید شد" in c[2].get("text", "")
                             for c in tp.FakeTelegram.calls))
@@ -335,6 +335,226 @@ class TopUp(Bots):
 
 for _name in [n for n in dir(Bots) if n.startswith("test_")]:
     setattr(TopUp, _name, None)
+
+
+class Receipts(TopUp):
+    PHOTO = [{"file_id": "p", "file_unique_id": "pu", "width": 1, "height": 1}]
+
+    def to_admin(self, method):
+        return [p for _, name, p in tp.FakeTelegram.calls if name == method and str(p.get("chat_id")) == "1"]
+
+    async def test_admin_gets_photo_with_user_and_amount(self):
+        await self.invoice()
+        await self.press(self.mother, 5, "w:paid:1")
+        out = await self.send_file(self.mother, 5, photo=self.PHOTO)
+        self.assertIn("رسید ثبت شد", out)
+        self.assertNotIn("/d/", out)
+        caption = self.to_admin("sendPhoto")[0]["caption"]
+        for part in ("50,000", "شناسه: 5", "کاربر: u"):
+            self.assertIn(part, caption)
+
+    async def test_image_without_paid_button_or_after_restart_is_a_receipt(self):
+        await self.invoice()
+        self.mother.user_data[5].clear()
+        out = await self.send_file(self.mother, 5, document={"file_id": "d", "file_unique_id": "du",
+                                                              "mime_type": "image/png", "file_name": "s.png"})
+        self.assertNotIn("/d/", out)
+        self.assertEqual(self.status(), "pending")
+        self.assertEqual(len(self.to_admin("sendDocument")), 1)
+
+    async def test_other_files_and_users_without_invoice_still_get_links(self):
+        with mock.patch.object(downloads.rs, "load", lambda: {}):
+            await self.say(self.mother, 6, "/start")
+            self.assertIn("/d/", await self.send_file(self.mother, 6, photo=self.PHOTO))
+            await self.invoice()
+            self.assertIn("/d/", await self.send_file(self.mother, 5))  # سند غیرتصویری بدون «پرداخت کردم»
+        self.assertEqual(self.status(), "waiting")
+
+    async def test_same_caption_from_two_users_is_not_a_duplicate(self):
+        for uid, unique in ((5, "a"), (6, "b")):
+            await self.invoice(uid=uid)
+            await self.send_file(self.mother, uid, caption="رسید",
+                                 photo=[{**self.PHOTO[0], "file_unique_id": unique}])
+        self.assertEqual((self.status(1), self.status(2)), ("pending", "pending"))
+
+    async def test_album_does_not_turn_into_links(self):
+        await self.invoice()
+        await self.send_file(self.mother, 5, media_group_id="g", photo=self.PHOTO)
+        self.assertNotIn("/d/", await self.send_file(self.mother, 5, media_group_id="g", photo=self.PHOTO))
+
+    async def test_delivery_failure_is_logged_and_request_kept(self):
+        from telegram.error import Forbidden
+        await self.invoice()
+        with mock.patch.object(type(self.mother.bot), "send_photo", side_effect=Forbidden("blocked")), \
+                self.assertLogs("sarfix.finance", "ERROR"):
+            await self.send_file(self.mother, 5, photo=self.PHOTO)
+        self.assertEqual(self.status(), "pending")
+        self.assertTrue(any("ارسال نشد" in p.get("text", "") for p in self.to_admin("sendMessage")))
+
+
+class Decisions(Receipts):
+    async def pending(self):
+        await self.invoice()
+        tp.FakeTelegram.calls.clear()
+        await self.send_file(self.mother, 5, photo=self.PHOTO)
+
+    def told(self, uid):
+        return [p.get("text", "") for p in self.to(uid, "sendMessage")]
+
+    def to(self, uid, method):
+        return [p for _, name, p in tp.FakeTelegram.calls if name == method and str(p.get("chat_id")) == str(uid)]
+
+    async def test_buttons_under_receipt_approve_once(self):
+        await self.pending()
+        self.assertEqual(tp.callbacks(self.to_admin("sendPhoto")[0]), ["rc:ok:1", "rc:no:1"])
+        for uid in (5, 70):  # کاربر عادی و مدیرِ بدون مجوز مالی
+            self.s.set_role(70, "support", 1)
+            await self.press(self.mother, uid, "rc:ok:1")
+        self.assertEqual(self.status(), "pending")
+        await self.press(self.mother, 1, "rc:ok:1")
+        await self.press(self.mother, 1, "rc:ok:1")
+        await self.press(self.mother, 1, "rc:nr:1")
+        self.assertEqual((self.status(), self.s.balance(0, 5)), ("approved", 50000))
+        self.assertEqual(sum("تأیید شد" in t for t in self.told(5)), 1)
+
+    async def test_reject_with_reason(self):
+        await self.pending()
+        await self.press(self.mother, 1, "rc:no:1")
+        await self.press(self.mother, 1, "rc:why:1")
+        await self.say(self.mother, 1, "مبلغ با رسید نمی‌خواند")
+        self.assertEqual((self.status(), self.s.balance(0, 5)), ("rejected", 0))
+        self.assertTrue(any("دلیل: مبلغ با رسید نمی‌خواند" in t for t in self.told(5)))
+
+    async def test_cancelled_reason_keeps_receipt_pending_and_commands_are_gone(self):
+        await self.pending()
+        await self.press(self.mother, 1, "rc:why:1")
+        await self.press(self.mother, 1, "rc:stop:1")
+        await self.say(self.mother, 1, "سلام")
+        await self.say(self.mother, 1, "/ok_topup 1")
+        self.assertEqual(self.status(), "pending")
+
+
+for _name in [n for n in Receipts.__dict__ if n.startswith("test_")]:
+    setattr(Decisions, _name, None)
+class Revoke(Flow):
+    async def test_revoke_by_button_needs_permission_and_confirmation(self):
+        await self.say(self.mother, 5, "/start")
+        with mock.patch.object(downloads.rs, "load", lambda: {}):
+            await self.send_file(self.mother, 5)
+        usable = lambda: downloads.usable(1)
+        self.assertIn("adm:rv:1", (await self.press(self.mother, 1, "adm:dj:1"))[1])
+        await self.press(self.mother, 5, "adm:rvy:1")  # کاربر عادی
+        await self.say(self.mother, 1, "/revoke 1")
+        self.assertIn("adm:rvy:1", (await self.press(self.mother, 1, "adm:rv:1"))[1])
+        self.assertTrue(usable())
+        tp.FakeTelegram.calls.clear()
+        await self.press(self.mother, 5, "rep:1")
+        report = next(p for _, n, p in tp.FakeTelegram.calls if n == "sendMessage" and str(p["chat_id"]) == "1")
+        self.assertEqual(tp.callbacks(report), ["adm:rv:1"])
+        self.assertIn("باطل و فایل حذف شد", (await self.press(self.mother, 1, "adm:rvy:1"))[0])
+        self.assertFalse(usable())
+        self.assertIn("قبلاً", (await self.press(self.mother, 1, "adm:rvy:1"))[0])
+
+
+for _name in [n for n in dir(TopUp) if n.startswith("test_") and n in TopUp.__dict__]:
+    setattr(Receipts, _name, None)
+
+
+class Maintenance(tp.BotFlow):
+    async def test_users_get_the_editable_message_and_staff_keep_working(self):
+        self.s.set_setting("maintenance", "1")
+        self.assertIn("در حال تعمیر", await self.say(self.mother, 5, "/start"))
+        self.s.set_setting("maintenance_message", "ساعت ۱۸ برمی‌گردیم")
+        self.assertEqual(await self.say(self.mother, 5, "/account"), "ساعت ۱۸ برمی‌گردیم")
+        self.assertNotIn("برمی‌گردیم", await self.say(self.mother, 1, "/account"))
+        self.s.set_role(50, "admin", 1)
+        self.assertNotIn("برمی‌گردیم", await self.say(self.mother, 50, "/account"))
+        self.s.set_setting("maintenance", "0")
+        self.assertIn("شناسه: 5", await self.say(self.mother, 5, "/account"))
+
+
+for _name in [n for n in dir(tp.BotFlow) if n.startswith("test_")]:
+    setattr(Maintenance, _name, None)
+
+
+class AntiSpam(tp.BotFlow):
+    def replies(self, uid):
+        return [p["text"] for _, n, p in tp.FakeTelegram.calls if n == "sendMessage" and p.get("chat_id") == uid]
+
+    async def test_flood_is_warned_once_then_suspended_and_can_be_unblocked(self):
+        self.s.set_setting("rate_per_minute", "3")
+        for _ in range(3 + bots.FLOOD + 10):
+            await self.say(self.mother, 5, "/account")
+        await self.settle()
+        await asyncio.sleep(0.05)
+        self.assertEqual(sum("درخواست‌ها زیاد است" in t for t in self.replies(5)), 1)
+        self.assertEqual(sum("تعلیق شده" in t for t in self.replies(5)), 0)  # بی‌پاسخ می‌ماند
+        self.assertTrue(self.s.suspended_until(0, 5))
+        self.assertTrue(any("اسپم" in t for t in self.replies(1)))
+        await self.press(self.mother, 1, "adm:blk:0:5:0")
+        self.assertFalse(self.s.is_blocked(0, 5))
+
+    async def test_staff_are_never_limited(self):
+        self.s.set_setting("rate_per_minute", "1")
+        for _ in range(bots.FLOOD + 5):
+            await self.say(self.mother, 1, "/account")
+        self.assertFalse(self.s.is_blocked(0, 1))
+
+
+for _name in [n for n in dir(tp.BotFlow) if n.startswith("test_")]:
+    setattr(AntiSpam, _name, None)
+
+
+class Stats(tp.BotFlow):
+    async def test_dashboard_numbers(self):
+        await self.say(self.mother, 5, "/start")
+        self.s.db.execute("INSERT INTO jobs (bot_id, user_id, day, status, bytes, created_at) "
+                          "VALUES (0, 5, 'd', 'done', 2048, 1)")  # قدیمی: فقط در «کل»
+        text, _ = await self.press(self.mother, 1, "p:dash")
+        for part in ("کاربران: 2", "فعال امروز: 2 · فعال ۳۰ روز: 2", "دانلود ۳۰ روز: 0 · کل: 1",
+                     "فضای پرشده‌ی Volume", "کل: 0 "):
+            self.assertIn(part, text)
+
+
+for _name in [n for n in dir(tp.BotFlow) if n.startswith("test_")]:
+    setattr(Stats, _name, None)
+
+
+class Backup(tp.BotFlow):
+    def documents(self):
+        return [p for _, n, p in tp.FakeTelegram.calls if n == "sendDocument"]
+
+    async def test_owner_gets_encrypted_file_and_restores_it(self):
+        import sarfix_backup as backup
+        await self.say(self.mother, 5, "/start")
+        name, data = backup.pack(bots.backup())
+        self.assertNotIn(b"SQLite format", data)
+        self.assertNotIn(bots.rs.BOT_TOKEN.encode(), data)
+        await self.say(self.mother, 6, "/start")
+        self.assertIn("کاربران: 1", backup.inspect(data))
+        await backup.restore(data, 1)
+        self.assertIsNotNone(self.s.user(0, 5))
+        self.assertIsNone(self.s.user(0, 6))  # بعد از پشتیبان ساخته شده بود
+        with self.assertRaises(Exception):
+            backup.inspect(b"junk")
+
+    async def test_daily_run_sends_to_owner_once(self):
+        await bots.backup_once()
+        sent = self.documents()
+        self.assertEqual([p["chat_id"] for p in sent], [bots.rs.OWNER_ID])
+        self.assertTrue(self.s.one("SELECT 1 FROM audit WHERE action = 'backup_auto'"))
+
+    async def test_restore_screens_are_owner_only(self):
+        self.s.set_role(50, "admin", 1)
+        self.s.db.execute("UPDATE admins SET permissions = 'system.backup' WHERE user_id = 50")
+        await self.press(self.mother, 50, "p:rst")
+        self.assertNotIn("p_restore", str(self.mother.user_data.get(50)))
+        text, _ = await self.press(self.mother, 1, "p:rst")
+        self.assertIn(".backup", text)
+
+
+for _name in [n for n in dir(tp.BotFlow) if n.startswith("test_")]:
+    setattr(Backup, _name, None)
 
 
 if __name__ == "__main__":

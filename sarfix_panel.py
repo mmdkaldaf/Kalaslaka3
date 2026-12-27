@@ -7,6 +7,7 @@ from telegram import InlineKeyboardButton as Btn
 from telegram.error import TelegramError
 
 import reader_setup_bot as rs
+import sarfix_backup as backup_files
 import sarfix_bots as b
 import sarfix_core as core
 import sarfix_texts as tx
@@ -70,22 +71,36 @@ def home_buttons(uid):
     return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
 
 
+def volume_line():
+    disk = shutil.disk_usage(b.CFG.data)  # همان Volume دیتابیس، فایل‌ها و پشتیبان‌ها
+    used = disk.total - disk.free
+    return (f"فضای پرشده‌ی Volume: {core.human_bytes(used)} از {core.human_bytes(disk.total)} "
+            f"({round(used * 100 / disk.total) if disk.total else 0}٪)")
+
+
 def dashboard(actor):
     today, week, month = since_of(1), since_of(7), since_of(30)
+    active = "SELECT COUNT(DISTINCT user_id) FROM users WHERE last_seen >= ?"
+    total = b.STORE.one("SELECT COUNT(*) c, COALESCE(SUM(bytes), 0) s FROM jobs WHERE status = 'done'")
     lines = ["📊 داشبورد",
              f"کاربران: {val('SELECT COUNT(DISTINCT user_id) FROM users')} · تازه امروز: "
              f"{val('SELECT COUNT(*) FROM users WHERE created_at >= ?', today)} · فعال ۷ روز: "
-             f"{val('SELECT COUNT(DISTINCT user_id) FROM users WHERE last_seen >= ?', week)}",
+             f"{val(active, week)}",
+             f"فعال امروز: {val(active, today)} · فعال ۳۰ روز: {val(active, month)}",
              f"ربات‌ها: {val('SELECT COUNT(*) FROM bots WHERE active = 1 AND banned = 0')} فعال از "
              f"{val('SELECT COUNT(*) FROM bots WHERE deleted = 0')}",
              f"اشتراک فعال: {val('SELECT COUNT(*) FROM subscriptions WHERE status = ? AND expires_at > ?', 'active', int(time.time()))}",
              f"دانلود امروز: {val('SELECT COUNT(*) FROM jobs WHERE status = ? AND created_at >= ?', 'done', today)} موفق · "
              f"{val('SELECT COUNT(*) FROM jobs WHERE status IN (?, ?) AND created_at >= ?', 'failed', 'interrupted', today)} ناموفق",
+             f"دانلود ۳۰ روز: {val('SELECT COUNT(*) FROM jobs WHERE status = ? AND created_at >= ?', 'done', month)} · "
+             f"کل: {total['c']} ({core.human_bytes(total['s'])})",
+             volume_line(),
              f"در صف و در حال دانلود: {b.STORE.active_jobs()} · فضای آزاد: "
              f"{core.human_bytes(shutil.disk_usage(b.CFG.files_dir).free)}"]
     if b.can(actor, "finance.view"):
         lines.append(f"فروش امروز: {b.money(b.STORE.sales_between(today, 2 ** 40)[1])} · ۳۰ روز: "
-                     f"{b.money(b.STORE.sales_between(month, 2 ** 40)[1])}")
+                     f"{b.money(b.STORE.sales_between(month, 2 ** 40)[1])} · کل: "
+                     f"{b.money(b.STORE.sales_between(0, 2 ** 40)[1])}")
         lines.append(f"در انتظار: {val('SELECT COUNT(*) FROM topups WHERE status = ?', 'pending')} واریز · "
                      f"{val('SELECT COUNT(*) FROM withdrawals WHERE status = ?', 'pending')} برداشت")
     if b.can(actor, "tickets.manage"):
@@ -385,7 +400,7 @@ def may_set(actor, key):
     if key not in conf.SPECS:
         raise core.UserError("تنظیم ناشناخته")
     if key in conf.OWNER_ONLY and actor != b.rs.OWNER_ID:
-        raise core.UserError("اطلاعات واریز را فقط مالک تغییر می‌دهد.")
+        raise core.UserError("این تنظیم را فقط مالک تغییر می‌دهد.")
 
 
 def shown(key, value=None):
@@ -518,7 +533,7 @@ NEEDS = {"dash": "reports.view", "bots": ("bots.view", "bots.manage"), "bot": ("
          "bk": "system.backup", "bky": "system.backup", "find": "users.view", "job": "downloads.manage", "ud": "users.view",
          "act": "users.view", "note": "users.note", "msg": "broadcast.send",
          "q": "plans.manage", "cpl": "plans.manage", "cp": "plans.manage", "cpy": "plans.manage"}
-OWNER_ONLY = {"sec", "secint", "secrt", "secerr", "dep", "depurl"}
+OWNER_ONLY = {"sec", "secint", "secrt", "secerr", "dep", "depurl", "rst", "rsty", "rstn"}
 
 
 @b.need()
@@ -613,12 +628,28 @@ async def on_panel(update, ctx):
         elif action == "slog":
             view = settings_log()
         elif action == "bk":
-            view = ("از دیتابیس و Readerها پشتیبان گرفته شود؟",
-                    [[Btn("بله", callback_data="p:bky")], HOME])
+            view = ("از دیتابیس و Readerها پشتیبان گرفته شود؟\nهر روز هم خودکار گرفته و نسخه‌ی رمزشده‌اش برای "
+                    "مالک فرستاده می‌شود.", [[Btn("بله", callback_data="p:bky")], HOME])
+            if actor == b.rs.OWNER_ID:
+                view[1].insert(1, [Btn("♻️ بازیابی از فایل", callback_data="p:rst")])
         elif action == "bky":
             name = os.path.basename(b.backup())
             b.STORE.audit(actor, "backup", name)
             view = (f"✅ {name}", [HOME])
+            if actor == b.rs.OWNER_ID:
+                await backup_files.send(os.path.join(b.BACKUP_DIR, name))
+        elif action == "rst":
+            return await ask(update, ctx, ("p_restore",),
+                             "فایل ‎.backup را همین‌جا بفرست. پیش از جایگزینی تأیید می‌گیرم.", "p:bk")
+        elif action == "rsty":
+            data = ctx.user_data.pop("restore", None)
+            if not data:
+                raise core.UserError("فایل را دوباره بفرست.")
+            await backup_files.restore(data, actor)
+            view = ("✅ پشتیبان بازیابی شد.", [HOME])
+        elif action == "rstn":
+            ctx.user_data.pop("restore", None)
+            view = ("بازیابی لغو شد.", [HOME])
         elif action == "find":
             return await ask(update, ctx, ("p_find",), "شناسه‌ی عددی یا @نام کاربر را بفرست. مثال: 123456789 یا @ali", "adm:users:all:0")
         elif action == "job":
@@ -660,7 +691,8 @@ async def on_panel(update, ctx):
 
 
 INPUT_NEEDS = {"p_ch": "channels.manage", "p_ex": "finance.approve", "p_set": "settings.manage",
-               "p_find": "users.view", "p_job": "downloads.manage", "p_note": "users.note", "p_msg": "broadcast.send", "p_quota": "plans.manage"}
+               "p_find": "users.view", "p_job": "downloads.manage", "p_note": "users.note", "p_msg": "broadcast.send", "p_quota": "plans.manage",
+               "p_restore": "system.backup"}
 
 
 async def on_input(update, ctx, state):
@@ -670,6 +702,8 @@ async def on_input(update, ctx, state):
     if b.tenant(ctx) != 0 or not b.can(uid, INPUT_NEEDS[kind]):
         raise core.UserError("مجوز این کار را نداری.")
     try:
+        if kind == "p_restore":
+            raise core.UserError("فایل ‎.backup را بفرست، نه متن.")
         if kind == "p_ch":
             parts = text.split()
             try:

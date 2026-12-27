@@ -1,4 +1,7 @@
 """تست رابط کاربری: منوی دستورها، پنل فارسی، ویرایش متن و دکمه، آموزش."""
+import asyncio
+import json
+import logging
 import unittest
 
 import test_platform as base  # Bot API ساختگی
@@ -226,6 +229,111 @@ class Guide(UiFlow):
         reply = await self.say(self.mother, 9, "https://t.me/+abcdefghijk")
         self.assertIn("💡", reply)
         self.assertIn("Copy Link", reply)
+
+
+class Search(base.BotFlow):
+    def found(self, uid, query, bot_id=0):
+        import sarfix_search as search
+        return [data for _, data in search.search(bot_id, uid, query)]
+
+    async def test_persian_typo_and_finglish(self):
+        await self.say(self.mother, 5, "/start")
+        for query in ("کیف پول", "کيف بول", "kife pool", "kif pul"):
+            self.assertEqual(self.found(5, query)[0], "m:wallet", query)
+        for query, data in (("poshtibani", "m:support"), ("tarikhche", "m:history"), ("دعوت", "m:invite")):
+            self.assertEqual(self.found(5, query)[0], data, query)
+        self.assertEqual(self.found(5, "qwerty"), [])
+
+    async def test_only_allowed_entries(self):
+        await self.say(self.mother, 5, "/start")
+        self.s.set_role(50, "support", 1)
+        for query in ("backup", "داشبورد", "karbaran", "resid", "شماره کارت"):
+            self.assertFalse([d for d in self.found(5, query) if d.startswith(("p:", "adm:", "fin:"))], query)
+        self.assertEqual(self.found(1, "backup"), ["p:bk"])
+        self.assertIn("adm:users:all:0", self.found(50, "karbaran"))
+        self.assertNotIn("p:bk", self.found(50, "backup"))
+        self.assertNotIn("p:st:card_number", self.found(50, "شماره کارت"))
+
+    async def test_button_flow(self):
+        await self.say(self.mother, 5, "/start")
+        self.assertIn("دنبال چه هستی", await self.say(self.mother, 5, "🔎 جستجو"))
+        base.FakeTelegram.calls.clear()
+        await self.say(self.mother, 5, "kife pool")
+        data = base.callbacks(base.FakeTelegram.calls[-1][2])
+        self.assertEqual(data[0], "m:wallet")
+        self.assertIn("موجودی", (await self.press(self.mother, 5, "m:wallet"))[0])
+
+
+for _name in [n for n in dir(base.BotFlow) if n.startswith("test_")]:
+    setattr(Search, _name, None)
+
+
+class Colors(base.BotFlow):
+    def styles(self):
+        """{متن: رنگ} دکمه‌های آخرین پیامِ کیبورددار."""
+        markup = next(p["reply_markup"] for _, _, p in reversed(base.FakeTelegram.calls) if p.get("reply_markup"))
+        markup = json.loads(markup) if isinstance(markup, str) else markup
+        return {b["text"]: b.get("style") for row in markup.get("keyboard") or markup["inline_keyboard"] for b in row}
+
+    async def test_owner_colors_menu_page_and_panel_buttons(self):
+        await self.say(self.mother, 1, "/start")
+        self.assertEqual(set(self.styles().values()), {None})
+        await self.press(self.mother, 1, "ed:cs:success:menu.wallet")
+        await self.press(self.mother, 1, "ed:cs:primary:btn.renew")
+        await self.press(self.mother, 1, "ed:cn")
+        await self.say(self.mother, 1, "امنیت")  # بدون ایموجی هم همان دکمه است
+        await self.press(self.mother, 1, "ed:cs:danger:=")
+        await self.say(self.mother, 5, "/start")
+        self.assertEqual(self.styles()["💰 کیف پول"], "success")
+        self.assertIsNone(self.styles()["📖 راهنما"])
+        await self.press(self.mother, 1, "adm:home")
+        self.assertEqual(self.styles()["🔒 امنیت"], "danger")
+        import sarfix_colors as colors
+        self.assertEqual(colors.matcher()("🔁 تمدید طلایی"), "primary")
+        await self.press(self.mother, 1, "ed:cs::menu.wallet")
+        await self.say(self.mother, 5, "/start")
+        self.assertIsNone(self.styles()["💰 کیف پول"])
+
+    async def test_only_the_owner(self):
+        self.s.set_role(50, "admin", 1)
+        await self.press(self.mother, 50, "ed:cs:danger:menu.wallet")
+        import sarfix_colors as colors
+        self.assertEqual(colors.chosen(), [])
+
+
+for _name in [n for n in dir(base.BotFlow) if n.startswith("test_")]:
+    setattr(Colors, _name, None)
+
+
+class ErrorReports(base.BotFlow):
+    async def report(self, secret):
+        import sarfix_reports as reports
+        reports.install()
+        log = logging.getLogger("sarfix.test")
+        for _ in range(3):
+            try:
+                raise KeyError(secret)
+            except KeyError:
+                log.exception("boom %s", secret, extra={"code": "E7"})
+        await self.settle()
+        await asyncio.sleep(0.05)
+        logging.getLogger("sarfix").handlers.clear()
+        return [p for _, n, p in base.FakeTelegram.calls if n == "sendMessage" and "خطای ربات" in p["text"]]
+
+    async def test_owner_gets_one_report_without_secrets(self):
+        sent = await self.report(bots.rs.BOT_TOKEN)
+        self.assertEqual([p["chat_id"] for p in sent], [bots.rs.OWNER_ID])
+        for part in ("KeyError", "test_ui.py", "E7"):
+            self.assertIn(part, sent[0]["text"])
+        self.assertNotIn(bots.rs.BOT_TOKEN, json.dumps(sent[0]))
+
+    async def test_can_be_switched_off(self):
+        self.s.set_setting("error_reports", "0")
+        self.assertEqual(await self.report("x"), [])
+
+
+for _name in [n for n in dir(base.BotFlow) if n.startswith("test_")]:
+    setattr(ErrorReports, _name, None)
 
 
 if __name__ == "__main__":

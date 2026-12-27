@@ -38,6 +38,15 @@ SPECS = {
     "currency": Spec("واحد پول", "کلمه‌ای که کنار مبلغ‌ها می‌آید.", "تومان", "تومان"),
     "rate_per_minute": Spec("سقف درخواست در دقیقه", "هر کاربر در یک دقیقه حداکثر چند درخواست می‌تواند بفرستد.",
                             "20", "20", 0, 1000),
+    "maintenance": Spec("حالت تعمیر", "وقتی روشن است کاربران فقط پیام تعمیر را می‌گیرند؛ مالک و مدیرها عادی کار "
+                        "می‌کنند. لینک‌های دانلود ساخته‌شده همچنان کار می‌کنند.", "خاموش", "0", 0, 1, switch=True),
+    "maintenance_message": Spec("پیام حالت تعمیر", "متنی که کاربران در حالت تعمیر می‌بینند (تا ۲۰۰ حرف).",
+                                "تا ساعت ۱۸ در حال به‌روزرسانی هستیم.",
+                                "🛠 ربات در حال تعمیر است؛ کمی بعد دوباره امتحان کن."),
+    "error_reports": Spec("گزارش خطا به مالک", "اگر روشن باشد خطاهای ربات برای مالک فرستاده می‌شود؛ فقط نوع خطا و "
+                          "جای آن در کد، بدون متن خطا و Secret.", "روشن", "1", 0, 1, switch=True),
+    "flood_suspend_minutes": Spec("تعلیق خودکار اسپم (دقیقه)", "کاربری که پیوسته بیش از سقف درخواست می‌فرستد این مدت "
+                                  "تعلیق می‌شود. ۰ یعنی خاموش.", "15", "15", 0, 10080),
     "max_bots_per_user": Spec("سقف ربات هر کاربر", "هر کاربر حداکثر چند ربات فرزند می‌تواند بسازد.",
                               "3", "3", 0, 1000),
     "free_daily_mb": Spec("سهمیه‌ی رایگان روزانه (مگابایت)", "حجم رایگان هر کاربر در روز. اگر برای پلن رایگان حجم "
@@ -95,7 +104,9 @@ SPECS.update({f"notif_{k}": Spec(f"اعلان {title}", "با روشن بودن�
 
 # دسته‌های صفحه‌ی تنظیمات (اعلان‌ها صفحه‌ی خودشان را دارند)
 GROUPS = (
-    ("🏠 عمومی", ("open_public", "support", "currency", "rate_per_minute", "max_bots_per_user")),
+    ("🏠 عمومی", ("maintenance", "maintenance_message", "open_public", "support", "currency", "rate_per_minute", "flood_suspend_minutes",
+                "max_bots_per_user",
+                "error_reports")),
     ("📥 دانلود و لینک", ("free_daily_mb", "max_file_mb", "public_ttl_hours", "private_ttl_minutes",
                           "private_max_downloads", "max_concurrent", "max_queue_jobs", "download_timeout_minutes",
                           "retry_count", "max_active_links")),
@@ -105,8 +116,8 @@ GROUPS = (
                            "max_topup")),
 )
 
-# مقصد پول کاربران؛ فقط مالک
-OWNER_ONLY = ("card_number", "card_holder", "payment_info")
+# مقصد پول کاربران و گزارش خطا؛ فقط مالک
+OWNER_ONLY = ("card_number", "card_holder", "payment_info", "error_reports")
 
 
 def title_of(key):
@@ -137,6 +148,8 @@ def validate(key, value):
         return "-".join(digits[i:i + 4] for i in range(0, 16, 4))
     if len(value) > 1000 and key in ("payment_rules", "payment_info", "card_holder"):
         raise core.UserError("متن بیش از ۱۰۰۰ حرف است.")
+    if key == "maintenance_message" and len(value) > 200:
+        raise core.UserError("متن بیش از ۲۰۰ حرف است.")
     if key == "ref_levels":
         parts = levels(value)
         if any(p < 0 for p in parts) or sum(parts) > 100:

@@ -683,10 +683,10 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.s.setting("payment_info"), "")
         await self.say(self.mother, 50, "/start")
         topup = self.s.request_topup(0, 50, 1000, "r")
-        self.assertIn("مدیر دیگری", await self.say(self.mother, 50, f"/ok_topup {topup}"))
+        self.assertIn("مدیر دیگری", (await self.press(self.mother, 50, f"rc:ok:{topup}"))[0])
         self.assertEqual(self.s.balance(0, 50), 0)
         self.s.set_role(70, "finance", 1)
-        await self.say(self.mother, 70, f"/ok_topup {topup}")
+        await self.press(self.mother, 70, f"rc:ok:{topup}")
         self.assertEqual(self.s.balance(0, 50), 1000)
         pid = self.s.buy(0, 50, plan(self.s), "k")
         self.assertIn("مدیر دیگری", await self.say(self.mother, 50, f"/refund {pid}"))
@@ -713,7 +713,8 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
             while queue:
                 data = queue.pop()
                 once = next((p for p in ("dl:retry:", "adm:dr:") if data.startswith(p)), None)
-                if data.startswith("fin:pdely"):  # حذف پلن بقیه‌ی دکمه‌های آن را کهنه می‌کند؛ در FinanceFlow آزموده می‌شود
+                # حذف پلن و ابطال لینک بقیه‌ی دکمه‌ها را کهنه می‌کنند؛ جدا آزموده می‌شوند
+                if data.startswith(("fin:pdely", "adm:rvy:")):
                     continue
                 if data in seen or (once and any(d.startswith(once) for d in seen)):  # هر تکرار، کار تازه می‌سازد
                     continue
