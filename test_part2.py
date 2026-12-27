@@ -128,5 +128,82 @@ class Files(Flow):
         self.assertNotIn(1, bots._mtproto)
 
 
+class Bots(Flow):
+    async def press(self, application, uid, data):
+        self.n += 1
+        before = len(tp.FakeTelegram.calls)
+        update = {"update_id": self.n, "callback_query": {
+            "id": "1", "chat_instance": "1", "data": data,
+            "from": {"id": uid, "is_bot": False, "first_name": "u"},
+            "message": {"message_id": 1, "date": 1, "chat": {"id": uid, "type": "private"}, "text": "x"}}}
+        await application.process_update(Update.de_json(update, application.bot))
+        calls = tp.FakeTelegram.calls[before:]
+        return ("\n".join(str(p.get("text", "")) for _, _, p in calls),
+                [c for _, _, p in calls for c in tp.callbacks(p)])
+
+    async def create(self, uid=100):
+        await self.press(self.mother, uid, "mb:new")
+        await self.say(self.mother, uid, f"Use this token to access the HTTP API:\n{tp.CHILD_TOKEN}\nKeep it safe")
+
+    async def test_button_flow_validates_and_deletes_token(self):
+        text, buttons = await self.press(self.mother, 100, "mb:new")
+        self.assertIn("@BotFather", text)
+        self.assertIn("home", buttons)
+        self.assertIn("mb:list", buttons)
+        self.assertIn("توکن نامعتبر", await self.say(self.mother, 100, "not a token"))
+        before = len(tp.FakeTelegram.calls)
+        out = await self.say(self.mother, 100, tp.CHILD_TOKEN)  # پرسش پس از خطا باز مانده
+        self.assertIn("روشن است", out)
+        self.assertIn("deleteMessage", [c[1] for c in tp.FakeTelegram.calls[before:]])
+        self.assertNotIn(tp.CHILD_TOKEN, self.s.bot(1)["token_enc"])
+        self.assertIn(1, bots.CHILDREN)
+
+    async def test_panel_edits_welcome_name_price_and_power(self):
+        await self.create()
+        text, buttons = await self.press(self.mother, 100, "mb:v:1")
+        for data in ("mb:name:1", "mb:wel:1", "mb:price:1", "mb:t:1", "mb:del:1", "mb:list", "home"):
+            self.assertIn(data, buttons)
+        await self.press(self.mother, 100, "mb:wel:1")
+        await self.say(self.mother, 100, "سلام https://t.me/name/1")  # لینک در خوش‌آمد دانلود حساب نمی‌شود
+        self.assertEqual(self.s.bot(1)["welcome"], "سلام https://t.me/name/1")
+        await self.press(self.mother, 100, "mb:name:1")
+        await self.say(self.mother, 100, "اسم تازه")
+        self.assertIn((222222, "setMyName", {"name": "اسم تازه"}), tp.FakeTelegram.calls)
+        pid = tp.plan(self.s)
+        base_price = self.s.plan(pid)["price"]
+        await self.press(self.mother, 100, f"mb:pp:1:{pid}")
+        self.assertIn("قیمت پایه", await self.say(self.mother, 100, str(base_price - 1)))
+        await self.say(self.mother, 100, str(base_price + 5))
+        self.assertEqual(self.s.price_for(1, self.s.plan(pid)), base_price + 5)
+        await self.press(self.mother, 100, "mb:t:1")
+        await tp.asyncio.sleep(0.2)
+        self.assertEqual((self.s.bot(1)["active"], 1 in bots.CHILDREN), (0, False))
+        await self.press(self.mother, 100, "mb:t:1")
+        self.assertEqual((self.s.bot(1)["active"], 1 in bots.CHILDREN), (1, True))
+
+    async def test_others_cannot_manage_and_delete_needs_confirmation(self):
+        await self.create()
+        for data in ("mb:v:1", "mb:t:1", "mb:delok:1", "mb:wel:1"):
+            self.assertIn("حساب تو نیست", (await self.press(self.mother, 5, data))[0], data)
+        child = bots.CHILDREN[1]
+        self.assertEqual((await self.press(child, 100, "mb:delok:1"))[1], [])  # حذف فقط در ربات مادر
+        text, buttons = await self.press(self.mother, 100, "mb:del:1")
+        self.assertIn("حذف شود", text)
+        self.assertIn("mb:delok:1", buttons)
+        self.assertEqual(self.s.bot(1)["deleted"], 0)
+        await self.press(self.mother, 100, "mb:delok:1")
+        row = self.s.bot(1)
+        self.assertEqual((row["deleted"], row["active"], row["token_enc"]), (1, 0, ""))
+        self.assertNotIn(1, bots.CHILDREN)
+        self.assertEqual(self.s.my_bots(100), [])
+        self.assertIn("حساب تو نیست", (await self.press(self.mother, 100, "mb:t:1"))[0])
+        await bots.start_children()
+        self.assertNotIn(1, bots.CHILDREN)
+        await self.create(uid=7)  # فرد دیگر نمی‌تواند ربات حذف‌شده را تصاحب کند
+        self.assertEqual(self.s.bot(1)["owner_id"], 100)
+        await self.create()
+        self.assertEqual((self.s.bot(1)["deleted"], 1 in bots.CHILDREN), (0, True))
+
+
 if __name__ == "__main__":
     unittest.main()

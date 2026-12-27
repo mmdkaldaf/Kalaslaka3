@@ -232,9 +232,9 @@ def money(n):
 
 
 def menu(bot_id, uid):
-    names = [n for n in tx.MENU_KEYS if n not in ("mybots", "manage")]
+    names = [n for n in tx.MENU_KEYS if n not in ("newbot", "mybots", "manage")]
     if bot_id == 0:
-        names.append("mybots")
+        names += ["newbot", "mybots"]
     elif STORE.bot(bot_id)["owner_id"] == uid:
         names.append("manage")
     rows = tx.arrange("main", {f"menu.{n}": tx.t(f"menu.{n}") for n in names})
@@ -397,6 +397,9 @@ async def on_link(update, ctx):
         import sarfix_broadcast as broadcast
         import sarfix_support as support
         return await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
+    if ask and ask[0].startswith("bot_"):  # توکن، اسم، خوش‌آمد و قیمت ربات
+        import sarfix_mybots as mine
+        return await mine.on_input(update, ctx, ask)
     if ask and ask[0].startswith("e_"):  # متن تازه ممکن است لینک داشته باشد
         import sarfix_editor as editor
         return await editor.on_input(update, ctx, ask)
@@ -465,86 +468,15 @@ def managed_bot(update, ctx):
     return bot_id, args
 
 
-async def bot_panel(update, ctx, row):
-    st = STORE.bot_stats(row["id"])
-    state = "مسدود توسط مدیریت" if row["banned"] else "فعال" if row["active"] else "غیرفعال"
-    text = tx.t("bots.card", number=row["id"], name=row["username"], state=state, users=st["users"],
-                downloads=st["downloads"], bytes=core.human_bytes(st["bytes"]), sales=money(st["sales"]),
-                earnings=money(STORE.balance(row["id"], row["owner_id"], "earnings")))
-    kb = InlineKeyboardMarkup([[Btn(tx.t("btn.bot_off" if row["active"] else "btn.bot_on"),
-                                    callback_data=f"tog:{row['id']}")]])
-    await update.effective_chat.send_message(text, reply_markup=kb)
-
-
-@handler
-async def mybots(update, ctx):
-    if tenant(ctx):
-        return
-    from sarfix_users import user_nav
-    if update.callback_query:
-        await update.callback_query.answer()
-    rows = STORE.q("SELECT * FROM bots WHERE owner_id = ?", update.effective_user.id)
-    for row in rows:
-        await bot_panel(update, ctx, row)
-    await update.effective_message.reply_text(tx.t("bots.howto"), reply_markup=InlineKeyboardMarkup(user_nav([])))
-
-
-@handler
-async def manage(update, ctx):
-    if tenant(ctx):
-        row = STORE.own_bot(tenant(ctx), update.effective_user.id)
-        from sarfix_users import user_nav
-        if update.callback_query:
-            await update.callback_query.answer()
-        await bot_panel(update, ctx, row)
-        await update.effective_message.reply_text(tx.t("bots.manage"),
-                                                  reply_markup=InlineKeyboardMarkup(user_nav([])))
-
-
 @handler
 async def newbot(update, ctx):
+    """میان‌بر تایپی؛ راه اصلی دکمه‌ی «ساخت ربات من» است."""
     if tenant(ctx):
         return
-    token = ctx.args[0] if ctx.args else ""
-    try:
-        await update.message.delete()
-    except TelegramError:
-        pass
-    if not TOKEN_RE.fullmatch(token) or not rs.fernet:
-        raise UserError("توکن نامعتبر است. شکل درست: /newbot 123456:ABC...")
-    try:
-        me = await Bot(token).get_me()
-    except TelegramError:  # متن خطا شامل توکن است؛ ثبت نمی‌شود
-        raise UserError("تلگرام این توکن را نپذیرفت.") from None
-    if me.id == int(rs.BOT_TOKEN.split(":")[0]):
-        raise UserError("این توکن ربات مادر است.")
-    uid = update.effective_user.id
-    bot_id = STORE.add_bot(uid, me.id, me.username, rs.fernet.encrypt(token.encode()).decode())
-    STORE.audit(uid, "newbot", bot_id)
-    ok = await start_child(bot_id)
-    import sarfix_commands as cmds
-    await cmds.sync_chat(ctx.application, 0, uid)
-    await update.effective_chat.send_message(
-        tx.t("bots.created" if ok else "bots.created_off", name=me.username, number=bot_id))
-
-
-@handler
-async def toggle_bot(update, ctx):
-    q = update.callback_query
-    bot_id, uid = int(q.data.split(":")[1]), update.effective_user.id
-    if tenant(ctx) not in (0, bot_id):
-        return await q.answer()
-    row = STORE.own_bot(bot_id, uid)
-    if row["banned"]:
-        return await q.answer(tx.t("bots.banned")[:200], show_alert=True)
-    STORE.set_bot(bot_id, uid, "active", 0 if row["active"] else 1)
-    await q.answer("انجام شد")
-    await q.edit_message_text(tx.t("bots.turned_off" if row["active"] else "bots.turned_on", name=row["username"]))
-    if row["active"]:
-        # ربات نمی‌تواند از داخل هندلر خودش متوقف شود
-        asyncio.create_task(stop_child(bot_id))
-    else:
-        await start_child(bot_id)
+    import sarfix_mybots as mine
+    if not ctx.args:
+        return await mine.new_bot.__wrapped__(update, ctx)
+    await mine.create(update, ctx, ctx.args[0])
 
 
 @handler
@@ -566,10 +498,8 @@ async def price_cmd(update, ctx):
 @handler
 async def botname_cmd(update, ctx):
     bot_id, args = managed_bot(update, ctx)
-    child = CHILDREN.get(bot_id)
-    if not child or not args:
-        raise UserError("ربات خاموش است یا نام خالی است.")
-    await child.bot.set_my_name(" ".join(args)[:64])
+    import sarfix_mybots as mine
+    await mine.rename(bot_id, " ".join(args))
     await update.message.reply_text(tx.t("bots.name_saved"))
 
 
@@ -600,7 +530,7 @@ def admin_home(uid):
     lines = ["🛠 پنل مدیریت SARFIX"]
     if can(uid, "reports.view"):
         lines.append(f"کاربران: {STORE.one('SELECT COUNT(DISTINCT user_id) FROM users')[0]} · "
-                     f"ربات‌ها: {STORE.one('SELECT COUNT(*) FROM bots')[0]}")
+                     f"ربات‌ها: {STORE.one('SELECT COUNT(*) FROM bots WHERE deleted = 0')[0]}")
     return "\n".join(lines), InlineKeyboardMarkup(panel.home_buttons(uid))
 
 
@@ -727,7 +657,7 @@ async def grants_cmd(update, ctx):
 async def allbots(update, ctx):
     await update.message.reply_text("\n".join(
         f"#{b['id']} @{b['username']} · مالک {b['owner_id']} · "
-        f"{'مسدود' if b['banned'] else 'فعال' if b['active'] else 'خاموش'}"
+        f"{'حذف‌شده' if b['deleted'] else 'مسدود' if b['banned'] else 'فعال' if b['active'] else 'خاموش'}"
         for b in STORE.q("SELECT * FROM bots")) or "رباتی نیست.")
 
 
@@ -878,6 +808,7 @@ def add_handlers(application, bot_id):
     import sarfix_notify as notices
     import sarfix_editor as editor
     import sarfix_tutorial as tutorial
+    import sarfix_mybots as mine
     application.bot_data["tenant"] = bot_id
     priv = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
     if bot_id == 0:
@@ -890,10 +821,10 @@ def add_handlers(application, bot_id):
         "botname": botname_cmd, "support": support.support_cmd, "account": users.account_cmd, "prefs": users.prefs_cmd}
     buttons = {"download": download_hint, "sub": quota_cmd, "wallet": finance.wallet_cmd, "invite": growth.invite_cmd,
                "agency": growth.agency_cmd, "history": downloads.history_cmd, "help": help_cmd,
-               "support": support.support_cmd, "tutorial": tutorial.tutorial_cmd, "manage": manage, "account": users.account_cmd, "prefs": users.prefs_cmd}
+               "support": support.support_cmd, "tutorial": tutorial.tutorial_cmd, "manage": mine.manage, "account": users.account_cmd, "prefs": users.prefs_cmd}
     if bot_id == 0:
         commands.update({
-            "newbot": newbot, "bots": mybots, "admin": admin_cmd, "plans_admin": plans_admin, "addplan": addplan,
+            "newbot": newbot, "bots": mine.mybots, "admin": admin_cmd, "plans_admin": plans_admin, "addplan": addplan,
             "setplan": setplan, "discount": discount_cmd, "refund": refund_cmd, "pending": pending_cmd,
             "ok_topup": decision("topup", True), "no_topup": decision("topup", False),
             "ok_wd": decision("wd", True), "no_wd": decision("wd", False), "approve": approve_cmd,
@@ -901,7 +832,7 @@ def add_handlers(application, bot_id):
             "block": block(True), "unblock": block(False), "revoke": revoke_cmd, "set": set_cmd,
             "settings": settings_cmd, "setlog": setlog_cmd, "broadcast": broadcast_cmd, "backup": backup_cmd,
             "finduser": users.finduser_cmd, "note": users.note_cmd, "addadmin": users.addadmin_cmd})
-        buttons["mybots"] = mybots
+        buttons.update({"newbot": mine.new_bot, "mybots": mine.mybots})
     application.bot_data["menu"] = buttons
     for name, fn in commands.items():
         application.add_handler(CommandHandler(name, fn, filters=priv))
@@ -910,7 +841,7 @@ def add_handlers(application, bot_id):
                         (r"^g:", growth.on_user), (r"^gr:", growth.on_admin), (r"^p:", panel.on_panel),
                         (r"^plans$", plans_cmd), (r"^tk:", support.on_user), (r"^ta:", support.on_staff),
                         (r"^bc:", broadcast.on_broadcast), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),
-                        (r"^rep:", on_report), (r"^dl:", downloads.on_download), (r"^tog:", toggle_bot),
+                        (r"^rep:", on_report), (r"^dl:", downloads.on_download), (r"^(mb|tog):", mine.on_button),
                         (r"^acc:", users.on_account), (r"^adm:", users.on_admin), (r"^ed:", editor.on_editor),
                         (r"^tut:", tutorial.on_tutorial), (r"^(home$|m:)", tutorial.on_home)):
         application.add_handler(CallbackQueryHandler(fn, pattern=pattern))

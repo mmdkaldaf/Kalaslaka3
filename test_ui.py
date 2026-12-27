@@ -66,9 +66,9 @@ class Commands(UiFlow):
         await self.press(self.mother, 1, "adm:delok:50")
         self.assertIn(("deleteMyCommands", 50, []), menus(self.calls(before)))
         await self.say(self.mother, 100, f"/newbot {base.CHILD_TOKEN}")
-        found = menus(self.calls(before))
-        child_owner = next(c for n, scope, c in found if scope == 100 and "welcome" in c)
-        self.assertNotIn("admin", child_owner)
+        # تنظیم ربات با دکمه است؛ دستورهای تایپی فقط میان‌بر بی‌منو می‌مانند
+        self.assertFalse([c for _, _, c in menus(self.calls(before)) if {"welcome", "price", "newbot"} & set(c)])
+        self.assertEqual(cmds.commands_for(1, 100), list(cmds.USER))
         self.assertEqual(cmds.commands_for(1, 5), list(cmds.USER))
 
     async def test_staff_commands_are_checked_in_code_too(self):

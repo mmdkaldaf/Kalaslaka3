@@ -77,7 +77,7 @@ def dashboard(actor):
              f"{val('SELECT COUNT(*) FROM users WHERE created_at >= ?', today)} · فعال ۷ روز: "
              f"{val('SELECT COUNT(DISTINCT user_id) FROM users WHERE last_seen >= ?', week)}",
              f"ربات‌ها: {val('SELECT COUNT(*) FROM bots WHERE active = 1 AND banned = 0')} فعال از "
-             f"{val('SELECT COUNT(*) FROM bots')}",
+             f"{val('SELECT COUNT(*) FROM bots WHERE deleted = 0')}",
              f"اشتراک فعال: {val('SELECT COUNT(*) FROM subscriptions WHERE status = ? AND expires_at > ?', 'active', int(time.time()))}",
              f"دانلود امروز: {val('SELECT COUNT(*) FROM jobs WHERE status = ? AND created_at >= ?', 'done', today)} موفق · "
              f"{val('SELECT COUNT(*) FROM jobs WHERE status IN (?, ?) AND created_at >= ?', 'failed', 'interrupted', today)} ناموفق",
@@ -97,7 +97,7 @@ def dashboard(actor):
 
 # ---------------- ربات‌ها ----------------
 def bot_state(row):
-    return "مسدود" if row["banned"] else "فعال" if row["active"] else "خاموش"
+    return "حذف‌شده" if row["deleted"] else "مسدود" if row["banned"] else "فعال" if row["active"] else "خاموش"
 
 
 def bots_view(page):

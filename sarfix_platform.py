@@ -284,11 +284,16 @@ class Platform(core.Store):
     # ---------- ربات‌های فرزند ----------
     def add_bot(self, owner_id, tg_id, username, token_enc):
         with self.tx():
-            if self.one("SELECT 1 FROM bots WHERE tg_id = ?", tg_id):
+            old = self.one("SELECT * FROM bots WHERE tg_id = ?", tg_id)
+            # رباتِ حذف‌شده را فقط همان مالک می‌تواند برگرداند، با همه‌ی داده‌هایش
+            if old and not (old["deleted"] and old["owner_id"] == owner_id):
                 raise core.UserError("این ربات قبلاً ثبت شده است.")
-            count = self.one("SELECT COUNT(*) c FROM bots WHERE owner_id = ?", owner_id)["c"]
-            if count >= int(self.setting("max_bots_per_user")):
+            if len(self.my_bots(owner_id)) >= int(self.setting("max_bots_per_user")):
                 raise core.UserError("به سقف تعداد ربات رسیده‌ای.")
+            if old:
+                self.db.execute("UPDATE bots SET deleted = 0, active = 1, username = ?, token_enc = ? WHERE id = ?",
+                                (username, token_enc, old["id"]))
+                return old["id"]
             return self.db.execute(
                 "INSERT INTO bots (owner_id, tg_id, username, token_enc, created_at) VALUES (?,?,?,?,?)",
                 (owner_id, tg_id, username, token_enc, int(time.time()))).lastrowid
@@ -296,8 +301,27 @@ class Platform(core.Store):
     def bot(self, bot_id):
         return self.one("SELECT * FROM bots WHERE id = ?", bot_id)
 
+    def my_bots(self, owner_id):
+        return self.q("SELECT * FROM bots WHERE owner_id = ? AND deleted = 0 ORDER BY id", owner_id)
+
+    def delete_bot(self, bot_id, owner_id):
+        """حذف منطقی: ربات خاموش و توکن پاک می‌شود؛ داده‌ی کاربران و حساب‌ها می‌ماند."""
+        self.own_bot(bot_id, owner_id)
+        self.db.execute("UPDATE bots SET deleted = 1, active = 0, token_enc = '' WHERE id = ?", (bot_id,))
+        self.audit(owner_id, "bot_delete", bot_id)
+
+    def bot_impact(self, bot_id):
+        """چیزهایی که با حذف ربات از دسترس مشتری‌ها خارج می‌شود."""
+        return {
+            "users": self.one("SELECT COUNT(*) c FROM users WHERE bot_id = ?", bot_id)["c"],
+            "subs": self.one("SELECT COUNT(*) c FROM subscriptions WHERE bot_id = ? AND status = 'active' "
+                             "AND expires_at > ?", bot_id, int(time.time()))["c"],
+            "balance": self.one("SELECT COALESCE(SUM(amount),0) s FROM ledger WHERE bot_id = ? AND account = 'wallet'",
+                                bot_id)["s"],
+        }
+
     def own_bot(self, bot_id, owner_id):
-        row = self.one("SELECT * FROM bots WHERE id = ? AND owner_id = ?", bot_id, owner_id)
+        row = self.one("SELECT * FROM bots WHERE id = ? AND owner_id = ? AND deleted = 0", bot_id, owner_id)
         if not row:
             raise core.UserError("چنین رباتی در حساب تو نیست.")
         return row
@@ -1056,7 +1080,7 @@ class Platform(core.Store):
             "expired": (users + f"NOT {has} AND EXISTS (SELECT 1 FROM subscriptions s WHERE {mine} "
                         "AND s.expires_at <= ?)", (now, now)),
             "agent": ("SELECT bot_id, user_id FROM agents WHERE status = 'approved'", ()),
-            "owners": ("SELECT DISTINCT 0, owner_id FROM bots", ()),
+            "owners": ("SELECT DISTINCT 0, owner_id FROM bots WHERE deleted = 0", ()),
             "agents": ("SELECT DISTINCT bot_id, referrer_id FROM users WHERE referrer_id IS NOT NULL", ()),
         }
         if kind in fixed:
