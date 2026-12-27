@@ -11,6 +11,7 @@ from telethon.errors import (FloodWaitError, ChannelPrivateError, ServerError, U
 import reader_setup_bot as rs
 import sarfix_bots as b
 import sarfix_core as core
+import sarfix_texts as tx
 
 log = logging.getLogger("sarfix.downloads")
 PAGE = 8
@@ -40,8 +41,8 @@ def info_of(job):
 
 
 def status_buttons(job_id):
-    return Markup([[Btn("✖️ لغو", callback_data=f"cancel:{job_id}"),
-                    Btn("🔄 وضعیت", callback_data=f"dl:j:{job_id}")]])
+    return Markup([[Btn(tx.t("btn.cancel_job"), callback_data=f"cancel:{job_id}"),
+                    Btn(tx.t("btn.job_status"), callback_data=f"dl:j:{job_id}")]])
 
 
 async def say(job_id, text, buttons=None):
@@ -65,8 +66,8 @@ def new_link(link_id):
 def ready_text(row, url):
     left = max(int(row["expires_at"] - time.time()), 60)
     limit = f"\n🔁 حداکثر {row['max_downloads']} بار دانلود" if row["max_downloads"] else ""
-    return (f"✅ آماده شد: {row['filename']}\nحجم: {core.human_bytes(row['size'])}\n"
-            f"⏳ اعتبار لینک: {b.app_core.ttl_text(left)}{limit}\n\n{url}")
+    return tx.t("dl.ready", filename=row["filename"], size=core.human_bytes(row["size"]),
+                ttl=b.app_core.ttl_text(left), limit=limit, url=url)
 
 
 def error_text(e):
@@ -100,7 +101,7 @@ async def enqueue(bot, bot_id, uid, info):
     store.set_job(job, chat=str(info["chat"]), msg_id=info["msg_id"], private=int(info["private"]), phase="queued")
     try:
         # protect_content: لینک از ربات فرزند فوروارد نشود
-        message = await bot.send_message(uid, "🔎 در صف پردازش...", reply_markup=status_buttons(job),
+        message = await bot.send_message(uid, tx.t("dl.queued"), reply_markup=status_buttons(job),
                                          protect_content=bool(bot_id))
     except TelegramError:
         store.finish_job(job, "failed", error="ارسال پیام ممکن نشد")
@@ -143,7 +144,7 @@ async def execute(job_id):
                     raise
                 log.warning("job %s attempt %s failed: %s", job_id, tries, type(e).__name__)
                 store.set_job(job_id, phase="queued")
-                await say(job_id, "⏳ خطای موقت؛ دوباره تلاش می‌شود...", status_buttons(job_id))
+                await say(job_id, tx.t("dl.retrying"), status_buttons(job_id))
                 await asyncio.sleep(wait)
     except asyncio.CancelledError:
         raise  # وضعیت را cancel() ثبت کرده؛ در خاموش‌شدن سرویس، کار در صف می‌ماند
@@ -155,11 +156,13 @@ async def execute(job_id):
             log.error("download job %s failed (%s): %s", job_id, code, type(e).__name__, exc_info=True)
         text = error_text(e)
         store.finish_job(job_id, "failed", error=text)
+        text = tx.error(text)
         if code:
             text += f"\nکد پیگیری: {code}"
-        await say(job_id, f"❌ {text}", Markup([[Btn("🔁 تلاش دوباره", callback_data=f"dl:retry:{job_id}")]]))
+        await say(job_id, f"❌ {text}",
+                  Markup([[Btn(tx.t("btn.retry"), callback_data=f"dl:retry:{job_id}")]]))
         job = store.job(job_id)
-        await b.alert("download_error", job["bot_id"], job["user_id"], f"⛔ دانلود #{job_id} ناموفق ماند.")
+        await b.alert("download_error", job["bot_id"], job["user_id"], tx.t("notice.download_error", number=job_id))
 
 
 async def attempt(job):
@@ -172,7 +175,7 @@ async def attempt(job):
         last["t"] = time.time()
         store.set_job(job_id, received=done, total=total)
         pct = int(done * 100 / total) if total else 0
-        await say(job_id, f"⬇️ در حال دریافت... {pct}% ({core.human_bytes(done)} از {core.human_bytes(total)})",
+        await say(job_id, tx.t("dl.progress", percent=pct, size=core.human_bytes(done), total=core.human_bytes(total)),
                   status_buttons(job_id))
 
     priority = 0 if store.active_subs(bot_id, uid) else 1
@@ -190,10 +193,10 @@ async def attempt(job):
 async def finish_ok(job_id, row, url):
     b.STORE.finish_job(job_id, "done", row["size"], row["filename"])
     await say(job_id, ready_text(row, url), Markup([
-        [Btn("📂 جزئیات", callback_data=f"dl:j:{job_id}"),
-         Btn("🚩 گزارش محتوا", callback_data=f"rep:{row['id']}")]]))
+        [Btn(tx.t("btn.details"), callback_data=f"dl:j:{job_id}"),
+         Btn(tx.t("btn.report"), callback_data=f"rep:{row['id']}")]]))
     job = b.STORE.job(job_id)
-    await b.alert("download_done", job["bot_id"], job["user_id"], f"✅ دانلود #{job_id} آماده شد.")
+    await b.alert("download_done", job["bot_id"], job["user_id"], tx.t("notice.download_done", number=job_id))
 
 
 async def cancel(job_id):
@@ -205,7 +208,7 @@ async def cancel(job_id):
     entry = b.RUNNING.get(job_id)
     if entry:
         entry[2].cancel()
-    await say(job_id, "✖️ دانلود لغو شد.")
+    await say(job_id, tx.t("dl.cancelled"))
     return True
 
 
@@ -226,7 +229,7 @@ async def resume():
             continue
         try:
             message = await application.bot.send_message(
-                uid, "🔁 سرویس دوباره راه افتاد؛ دانلودت ادامه پیدا می‌کند...",
+                uid, tx.t("dl.resumed"),
                 reply_markup=status_buttons(job_id), protect_content=bool(bot_id))
             store.set_job(job_id, status_msg=message.message_id)
         except TelegramError:
@@ -251,22 +254,22 @@ def job_line(job):
 def pager(prefix, page, total):
     nav = []
     if page > 0:
-        nav.append(Btn("◀️ جدیدتر", callback_data=f"{prefix}:{page - 1}"))
+        nav.append(Btn(tx.t("btn.newer"), callback_data=f"{prefix}:{page - 1}"))
     if (page + 1) * PAGE < total:
-        nav.append(Btn("قدیمی‌تر ▶️", callback_data=f"{prefix}:{page + 1}"))
+        nav.append(Btn(tx.t("btn.older"), callback_data=f"{prefix}:{page + 1}"))
     return [nav] if nav else []
 
 
 def list_view(bot_id, uid, page=0):
     rows, total = b.STORE.jobs_page("bot_id = ? AND user_id = ?", (bot_id, uid), page, PAGE)
     if not total:
-        return "هنوز دانلودی نداری.", []
+        return tx.t("dl.empty"), []
     buttons = [[Btn(job_line(j)[:60], callback_data=f"dl:j:{j['id']}")] for j in rows]
-    return f"📂 دانلودهای من: {total}", buttons + pager("dl:list", page, total)
+    return tx.t("dl.list", count=total), buttons + pager("dl:list", page, total)
 
 
 def job_lines(job):
-    lines = [f"{ICONS[job['status']]} دانلود #{job['id']}: {state(job)}", f"منبع: {source(job)}"]
+    lines = []
     if job["filename"]:
         lines.append(f"فایل: {job['filename']} · {core.human_bytes(job['bytes'])}")
     if job["status"] == "running" and job["received"] and job["total"]:
@@ -277,8 +280,9 @@ def job_lines(job):
     if job["finished_at"]:
         lines.append(f"پایان: {stamp(job['finished_at'])}")
     if job["error"]:
-        lines.append(f"علت: {job['error']}")
-    return lines
+        lines.append(f"علت: {tx.error(job['error'])}")
+    return tx.t("dl.detail", title=ICONS[job["status"]], number=job["id"], status=state(job), url=source(job),
+                extra="\n".join(lines)).split("\n")
 
 
 def can_retry(job):
@@ -288,20 +292,21 @@ def can_retry(job):
 def job_view(job):
     jid, lines, buttons = job["id"], job_lines(job), []
     if job["status"] == "running":
-        buttons.append([Btn("✖️ لغو", callback_data=f"cancel:{jid}"), Btn("🔄 تازه‌سازی", callback_data=f"dl:j:{jid}")])
+        buttons.append([Btn(tx.t("btn.cancel_job"), callback_data=f"cancel:{jid}"),
+                        Btn(tx.t("btn.refresh"), callback_data=f"dl:j:{jid}")])
     elif can_retry(job):
-        buttons.append([Btn("🔁 تلاش دوباره", callback_data=f"dl:retry:{jid}")])
+        buttons.append([Btn(tx.t("btn.retry"), callback_data=f"dl:retry:{jid}")])
     elif job["link_id"]:
         row = b.STORE.live_link(job["link_id"])
         if row:
             used = f" از {row['max_downloads']}" if row["max_downloads"] else ""
-            lines.append(f"لینک فعال تا {b.app_core.ttl_text(max(int(row['expires_at'] - time.time()), 60))} دیگر · "
-                         f"دریافت‌ها: {row['downloads']}{used}")
-            buttons.append([Btn("🔗 لینک تازه", callback_data=f"dl:link:{jid}"),
-                            Btn("🗑 حذف لینک", callback_data=f"dl:del:{jid}")])
+            left = b.app_core.ttl_text(max(int(row["expires_at"] - time.time()), 60))
+            lines.append(tx.t("dl.link_active", ttl=left, downloads=row["downloads"], limit=used))
+            buttons.append([Btn(tx.t("btn.new_link"), callback_data=f"dl:link:{jid}"),
+                            Btn(tx.t("btn.delete_link"), callback_data=f"dl:del:{jid}")])
         else:
-            lines.append("لینک دیگر فعال نیست.")
-    buttons.append([Btn("↩️ دانلودهای من", callback_data="dl:list:0")])
+            lines.append(tx.t("dl.no_link"))
+    buttons.append([Btn(tx.t("btn.my_downloads"), callback_data="dl:list:0")])
     return "\n".join(lines), buttons
 
 
@@ -321,27 +326,27 @@ async def on_download(update, ctx):
         return await show(update, *list_view(bot_id, uid, max(0, int(arg))))
     job = b.STORE.job(int(arg))
     if not job or (job["bot_id"], job["user_id"]) != (bot_id, uid):
-        return await q.answer("دانلود پیدا نشد.", show_alert=True)
+        return await q.answer(tx.t("dl.not_found")[:200], show_alert=True)
     if action == "retry":
         if not can_retry(job):
-            return await q.answer("این دانلود قابل تکرار نیست.", show_alert=True)
+            return await q.answer(tx.t("dl.no_retry")[:200], show_alert=True)
         await q.answer()
         return await enqueue(ctx.bot, bot_id, uid, info_of(job))
     if action == "j":
         return await show(update, *job_view(job))
     row = job["link_id"] and b.STORE.live_link(job["link_id"])
     if not row:
-        return await q.answer("لینک دیگر فعال نیست.", show_alert=True)
+        return await q.answer(tx.t("dl.no_link")[:200], show_alert=True)
     if action == "link":
         if job["private"] and not (bot_id == 0 and uid == rs.OWNER_ID) \
                 and not b.STORE.is_granted(int(job["chat"]), bot_id):
-            return await q.answer("مجوز این کانال برداشته شده است.", show_alert=True)
-        text = ready_text(row, new_link(row["id"])) + "\n\n(آدرس قبلی دیگر کار نمی‌کند.)"
-        return await show(update, text, [[Btn("↩️ بازگشت", callback_data=f"dl:j:{job['id']}")]])
+            return await q.answer(tx.t("dl.revoked")[:200], show_alert=True)
+        text = ready_text(row, new_link(row["id"])) + "\n\n" + tx.t("dl.old_link")
+        return await show(update, text, [[Btn(tx.t("btn.back"), callback_data=f"dl:j:{job['id']}")]])
     if action == "del":
-        return await show(update, f"لینک و فایل «{row['filename']}» حذف شود؟ مصرف سهمیه برنمی‌گردد.",
-                          [[Btn("بله، حذف شود", callback_data=f"dl:delok:{job['id']}")],
-                           [Btn("انصراف", callback_data=f"dl:j:{job['id']}")]])
+        return await show(update, tx.t("dl.confirm_delete", filename=row["filename"]),
+                          [[Btn(tx.t("btn.yes_delete"), callback_data=f"dl:delok:{job['id']}")],
+                           [Btn(tx.t("btn.cancel_input"), callback_data=f"dl:j:{job['id']}")]])
     if action == "delok":
         b.STORE.revoke(row["id"])
         b.app_core.purge(row)

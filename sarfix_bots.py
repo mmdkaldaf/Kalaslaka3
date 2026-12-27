@@ -10,6 +10,7 @@ from telegram.ext import (ApplicationBuilder, CommandHandler, MessageHandler, Ca
 
 import reader_setup_bot as rs
 import sarfix_core as core
+import sarfix_texts as tx
 import sarfix_app as app_core
 import sarfix_deploy as deploy
 import sarfix_roles as roles
@@ -101,7 +102,7 @@ async def on_error(update, ctx):
             pass
     if update.effective_chat and update.effective_chat.type == "private":
         try:
-            await update.effective_chat.send_message(f"❌ مشکلی پیش آمد. کد پیگیری: {code}")
+            await update.effective_chat.send_message("❌ " + tx.t("err.internal", code=code))
         except TelegramError:
             pass
 
@@ -157,8 +158,8 @@ def handler(fn):
         reason = admit(tenant(ctx), uid)
         if reason:
             if update.callback_query:
-                return await update.callback_query.answer(reason, show_alert=True)
-            return await update.effective_message.reply_text(reason)
+                return await update.callback_query.answer(tx.error(reason)[:200], show_alert=True)
+            return await update.effective_message.reply_text(tx.error(reason))
         text = update.message.text if update.message else ""
         ref = re.match(r"/start(?:@\w+)? ref(\d+)$", text or "")
         STORE.seen(tenant(ctx), uid, int(ref.group(1)) if ref else None)
@@ -168,9 +169,9 @@ def handler(fn):
         try:
             return await fn(update, ctx)
         except UserError as e:
-            await update.effective_chat.send_message(f"❌ {e}")
+            await update.effective_chat.send_message(f"❌ {tx.error(e)}")
         except (ValueError, IndexError, OverflowError):
-            await update.effective_chat.send_message("دستور نادرست است؛ /help")
+            await update.effective_chat.send_message(tx.t("err.bad_command"))
     return wrapped
 
 
@@ -208,12 +209,24 @@ def money(n):
 
 
 def menu(bot_id, uid):
-    rows = [[DOWNLOAD, SUB], [WALLET, INVITE], [AGENCY, HISTORY], [ACCOUNT, PREFS], [HELP, SUPPORT]]
+    names = [n for n in tx.MENU_KEYS if n not in ("mybots", "manage")]
     if bot_id == 0:
-        rows.append([MYBOTS])
+        names.append("mybots")
     elif STORE.bot(bot_id)["owner_id"] == uid:
-        rows.append([MANAGE])
+        names.append("manage")
+    rows = tx.arrange("main", {f"menu.{n}": tx.t(f"menu.{n}") for n in names})
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+
+
+class MenuButton(filters.MessageFilter):
+    """متن فعلی یا پیش‌فرض دکمه؛ مالک می‌تواند اسم را عوض کند بدون راه‌اندازی دوباره."""
+
+    def __init__(self, key):
+        super().__init__(name=f"menu.{key}")
+        self.key = key
+
+    def filter(self, message):
+        return message.text in tx.labels(self.key)
 
 
 def enabled(event):
@@ -240,8 +253,7 @@ async def notify(bot_id, user_id, text):
 async def start(update, ctx):
     bot_id, uid = tenant(ctx), update.effective_user.id
     welcome = STORE.bot(bot_id)["welcome"] if bot_id else None
-    await update.message.reply_text(welcome or "👋 به SARFIX خوش آمدی! لینک یک پیام تلگرام را بفرست تا لینک دانلود "
-                                    "مستقیم موقت بگیری.", reply_markup=menu(bot_id, uid))
+    await update.message.reply_text(welcome or tx.t("start.welcome"), reply_markup=menu(bot_id, uid))
     import sarfix_commands as cmds
     if uid in cmds.privileged(bot_id):  # منوی «/» مدیر پیش از اولین /start قابل تنظیم نیست
         await cmds.sync_chat(ctx.application, bot_id, uid)
@@ -249,19 +261,14 @@ async def start(update, ctx):
 
 @handler
 async def help_cmd(update, ctx):
-    await update.message.reply_text(
-        "• لینک پیام بفرست: https://t.me/name/123 یا https://t.me/c/123456/78 (فقط کانال‌های تأییدشده)\n"
-        "/account حساب من\n/prefs تنظیمات\n/support پشتیبانی و تیکت\n"
-        "• محتوای محافظت‌شده دانلود نمی‌شود.\n"
-        "/quota اشتراک و سهمیه\n/history تاریخچه\n/wallet کیف پول\n/topup مبلغ کدپیگیری\n/plans خرید پلن\n"
-        "/buy کدپلن کدتخفیف\n/invite لینک دعوت\n/agency درآمد و زیرمجموعه‌ها\n/withdraw مبلغ شماره‌کارت")
+    await update.message.reply_text(tx.t("start.help"))
 
 
 @handler
 async def download_hint(update, ctx):
     await update.message.reply_text(
-        "لینک پیام تلگرام را بفرست. مثال: https://t.me/name/123",
-        reply_markup=InlineKeyboardMarkup([[Btn("📂 دانلودهای من", callback_data="dl:list:0")]]))
+        tx.t("dl.send_link"),
+        reply_markup=InlineKeyboardMarkup([[Btn(tx.t("btn.my_downloads"), callback_data="dl:list:0")]]))
 
 
 @handler
@@ -269,13 +276,14 @@ async def quota_cmd(update, ctx):
     bot_id, uid = tenant(ctx), update.effective_user.id
     daily, _, _ = STORE.free_limits(CFG)
     left = STORE.remaining(uid, core.quota_day(time.time(), CFG.reset_hour, CFG.tz_min), daily)
-    lines = [f"رایگان امروز: {core.human_bytes(left)} از {core.human_bytes(daily)}"]
+    lines = []
     for s in STORE.active_subs(bot_id, uid):
         days = max(0, int((s["expires_at"] - time.time()) / 86400))
         remain = max(0, s["volume_bytes"] - s["used_bytes"] - s["reserved_bytes"])
-        lines.append(f"{s['title']}: {core.human_bytes(remain)} باقی‌مانده، {days} روز")
-    buttons = InlineKeyboardMarkup([[Btn("🛒 خرید / تمدید / تغییر پلن", callback_data="plans")]])
-    await update.message.reply_text("\n".join(lines), reply_markup=buttons)
+        lines.append(tx.t("wallet.quota_sub", title=s["title"], left=core.human_bytes(remain), days=days))
+    text = tx.t("wallet.quota", left=core.human_bytes(left), total=core.human_bytes(daily), lines="\n".join(lines))
+    buttons = InlineKeyboardMarkup([[Btn(tx.t("btn.buy_plan"), callback_data="plans")]])
+    await update.message.reply_text(text.strip(), reply_markup=buttons)
 
 
 @handler
@@ -283,10 +291,9 @@ async def plans_cmd(update, ctx):
     bot_id = tenant(ctx)
     if update.callback_query:
         await update.callback_query.answer()
-    rows = [[Btn(f"{p['title']} · {p['days']} روز · {money(STORE.price_for(bot_id, p))}",
+    rows = [[Btn(tx.t("btn.plan_row", title=p["title"], days=p["days"], price=money(STORE.price_for(bot_id, p))),
                  callback_data=f"buy:{p['id']}:{STORE.price_for(bot_id, p)}")] for p in STORE.sellable_plans()]
-    await update.effective_chat.send_message("پلن را انتخاب کن (از کیف پول پرداخت می‌شود):" if rows else
-                                             "فعلاً پلنی برای فروش فعال نیست.",
+    await update.effective_chat.send_message(tx.t("wallet.plans" if rows else "wallet.no_plans"),
                                              reply_markup=InlineKeyboardMarkup(rows) if rows else None)
 
 
@@ -298,7 +305,7 @@ async def buy_cmd(update, ctx):
         raise UserError("پلن پیدا نشد؛ /plans")
     code = ctx.args[1] if len(ctx.args) > 1 else None
     pid = STORE.buy(bot_id, uid, plan["id"], f"cmd:{bot_id}:{uid}:{update.message.message_id}", code=code)
-    await update.message.reply_text("✅ پلن فعال شد. /quota")
+    await update.message.reply_text(tx.t("wallet.bought") + " /quota")
     import sarfix_notify as notices
     await notices.receipt(pid)
 
@@ -306,7 +313,7 @@ async def buy_cmd(update, ctx):
 @handler
 async def topup_cmd(update, ctx):
     if not STORE.setting("payment_info"):
-        raise UserError("افزایش موجودی هنوز فعال نیست.")
+        raise UserError(tx.t("wallet.no_topup"))
     bot_id, uid = tenant(ctx), update.effective_user.id
     amount, note = int(ctx.args[0]), " ".join(ctx.args[1:])
     if not note:
@@ -316,7 +323,7 @@ async def topup_cmd(update, ctx):
 
 async def submit_topup(update, bot_id, uid, amount, note):
     tid = STORE.request_topup(bot_id, uid, amount, note)
-    await update.effective_message.reply_text(f"درخواست #{tid} ثبت شد؛ پس از تأیید واریز، موجودی اضافه می‌شود.")
+    await update.effective_message.reply_text(tx.t("wallet.topup_sent", number=tid))
     await notify_staff("finance.approve", f"شارژ #{tid}: {money(amount)} ربات {bot_id} کاربر {uid}\nپیگیری: {note}\n"
                                  f"/ok_topup {tid}  یا  /no_topup {tid}")
 
@@ -330,7 +337,7 @@ async def withdraw_cmd(update, ctx):
 
 async def submit_withdrawal(update, bot_id, uid, amount, destination):
     wid = STORE.request_withdrawal(bot_id, uid, amount, destination)
-    await update.effective_message.reply_text(f"درخواست برداشت #{wid} ثبت شد.")
+    await update.effective_message.reply_text(tx.t("wallet.withdraw_sent", number=wid))
     if enabled("withdraw_new"):
         await notify_staff("finance.approve", f"برداشت #{wid}: {money(amount)} ربات {bot_id} کاربر {uid} → {destination}\n"
                                  f"/ok_wd {wid} (پس از واریز)  یا  /no_wd {wid}")
@@ -347,6 +354,9 @@ async def on_link(update, ctx):
         import sarfix_broadcast as broadcast
         import sarfix_support as support
         return await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
+    if ask and ask[0].startswith("e_"):  # متن تازه ممکن است لینک داشته باشد
+        import sarfix_editor as editor
+        return await editor.on_input(update, ctx, ask)
     if ask and not info:
         if ask[0].startswith("p_"):
             import sarfix_panel as panel
@@ -359,7 +369,7 @@ async def on_link(update, ctx):
     if not info:
         if core.parse_invite(msg.text):
             raise UserError("لینک دعوت پشتیبانی نمی‌شود؛ لینک یک پیام (مثل t.me/name/123) بفرست.")
-        return await msg.reply_text("لینک یک پیام تلگرام بفرست. مثال: https://t.me/name/123")
+        return await msg.reply_text(tx.t("dl.not_link"))
     await downloads.enqueue(ctx.bot, tenant(ctx), update.effective_user.id, info)
 
 
@@ -370,7 +380,7 @@ async def on_media(update, ctx):
     import sarfix_support as support
     ask = ctx.user_data.get("ask")
     if not ask or not ask[0].startswith(("t_", "bc_")):
-        return await update.message.reply_text("لینک یک پیام تلگرام بفرست. برای ارسال فایل به پشتیبانی تیکت باز کن.")
+        return await update.message.reply_text(tx.t("dl.media"))
     ctx.user_data.pop("ask")
     await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
 
@@ -382,8 +392,8 @@ async def on_cancel_button(update, ctx):
     job = STORE.job(int(q.data.split(":")[1]))
     if not job or (job["bot_id"], job["user_id"]) != (tenant(ctx), update.effective_user.id) \
             or not await downloads.cancel(job["id"]):
-        return await q.answer("دانلود فعالی نیست.")
-    await q.answer("لغو شد.")
+        return await q.answer(tx.t("dl.nothing_to_cancel")[:200])
+    await q.answer(tx.t("dl.cancel_done")[:200])
 
 
 @handler
@@ -391,10 +401,10 @@ async def on_report(update, ctx):
     q = update.callback_query
     lid, uid = int(q.data.split(":")[1]), update.effective_user.id
     if not STORE.one("SELECT 1 FROM links WHERE id = ? AND bot_id = ? AND user_id = ?", lid, tenant(ctx), uid):
-        return await q.answer("لینک پیدا نشد.")
+        return await q.answer(tx.t("dl.no_link")[:200])
     if not STORE.add_report_once(lid, uid):
-        return await q.answer("این لینک را قبلاً گزارش کرده‌ای.", show_alert=True)
-    await q.answer("گزارشت ثبت شد؛ بررسی می‌شود.", show_alert=True)
+        return await q.answer(tx.t("dl.already_reported")[:200], show_alert=True)
+    await q.answer(tx.t("dl.reported")[:200], show_alert=True)
     await notify_staff("downloads.manage", f"🚩 گزارش لینک #{lid} از کاربر {uid}\nحذف: /revoke {lid}")
 
 
@@ -411,10 +421,11 @@ def managed_bot(update, ctx):
 async def bot_panel(update, ctx, row):
     st = STORE.bot_stats(row["id"])
     state = "مسدود توسط مدیریت" if row["banned"] else "فعال" if row["active"] else "غیرفعال"
-    text = (f"🤖 #{row['id']} @{row['username']} — {state}\nکاربران: {st['users']} · دانلود: {st['downloads']} · "
-            f"مصرف: {core.human_bytes(st['bytes'])}\nفروش: {money(st['sales'])} · درآمد قابل برداشت: "
-            f"{money(STORE.balance(row['id'], row['owner_id'], 'earnings'))}")
-    kb = InlineKeyboardMarkup([[Btn("خاموش کردن" if row["active"] else "روشن کردن", callback_data=f"tog:{row['id']}")]])
+    text = tx.t("bots.card", number=row["id"], name=row["username"], state=state, users=st["users"],
+                downloads=st["downloads"], bytes=core.human_bytes(st["bytes"]), sales=money(st["sales"]),
+                earnings=money(STORE.balance(row["id"], row["owner_id"], "earnings")))
+    kb = InlineKeyboardMarkup([[Btn(tx.t("btn.bot_off" if row["active"] else "btn.bot_on"),
+                                    callback_data=f"tog:{row['id']}")]])
     await update.effective_chat.send_message(text, reply_markup=kb)
 
 
@@ -425,9 +436,7 @@ async def mybots(update, ctx):
     rows = STORE.q("SELECT * FROM bots WHERE owner_id = ?", update.effective_user.id)
     for row in rows:
         await bot_panel(update, ctx, row)
-    await update.message.reply_text(
-        "ساخت ربات: توکن را از @BotFather بگیر و بفرست: /newbot توکن\n"
-        "/welcome شماره متن\n/price شماره کدپلن قیمت\n/botname شماره نام")
+    await update.message.reply_text(tx.t("bots.howto"))
 
 
 @handler
@@ -435,7 +444,7 @@ async def manage(update, ctx):
     if tenant(ctx):
         row = STORE.own_bot(tenant(ctx), update.effective_user.id)
         await bot_panel(update, ctx, row)
-        await update.message.reply_text("/welcome متن\n/price کدپلن قیمت\n/botname نام\n/withdraw مبلغ شماره‌کارت")
+        await update.message.reply_text(tx.t("bots.manage"))
 
 
 @handler
@@ -462,7 +471,7 @@ async def newbot(update, ctx):
     import sarfix_commands as cmds
     await cmds.sync_chat(ctx.application, 0, uid)
     await update.effective_chat.send_message(
-        f"✅ ربات @{me.username} ثبت شد (#{bot_id})" + (" و روشن است." if ok else "؛ ولی روشن نشد."))
+        tx.t("bots.created" if ok else "bots.created_off", name=me.username, number=bot_id))
 
 
 @handler
@@ -473,10 +482,10 @@ async def toggle_bot(update, ctx):
         return await q.answer()
     row = STORE.own_bot(bot_id, uid)
     if row["banned"]:
-        return await q.answer("این ربات توسط مدیریت مسدود شده است.", show_alert=True)
+        return await q.answer(tx.t("bots.banned")[:200], show_alert=True)
     STORE.set_bot(bot_id, uid, "active", 0 if row["active"] else 1)
     await q.answer("انجام شد")
-    await q.edit_message_text(f"ربات @{row['username']} {'خاموش' if row['active'] else 'روشن'} شد.")
+    await q.edit_message_text(tx.t("bots.turned_off" if row["active"] else "bots.turned_on", name=row["username"]))
     if row["active"]:
         # ربات نمی‌تواند از داخل هندلر خودش متوقف شود
         asyncio.create_task(stop_child(bot_id))
@@ -490,14 +499,14 @@ async def welcome_cmd(update, ctx):
     skip = 1 if tenant(ctx) else 2
     parts = update.message.text.split(None, skip)
     STORE.set_bot(bot_id, update.effective_user.id, "welcome", parts[skip][:1000])
-    await update.message.reply_text("✅ پیام خوشامد ذخیره شد.")
+    await update.message.reply_text(tx.t("bots.welcome_saved"))
 
 
 @handler
 async def price_cmd(update, ctx):
     bot_id, args = managed_bot(update, ctx)
     STORE.set_bot_price(bot_id, update.effective_user.id, args[0], int(args[1]))
-    await update.message.reply_text("✅ قیمت ذخیره شد.")
+    await update.message.reply_text(tx.t("bots.price_saved"))
 
 
 @handler
@@ -507,7 +516,7 @@ async def botname_cmd(update, ctx):
     if not child or not args:
         raise UserError("ربات خاموش است یا نام خالی است.")
     await child.bot.set_my_name(" ".join(args)[:64])
-    await update.message.reply_text("✅ نام ربات تغییر کرد.")
+    await update.message.reply_text(tx.t("bots.name_saved"))
 
 
 # ---------------- مدیریت مرکزی ----------------
@@ -813,6 +822,7 @@ def add_handlers(application, bot_id):
     import sarfix_support as support
     import sarfix_broadcast as broadcast
     import sarfix_notify as notices
+    import sarfix_editor as editor
     application.bot_data["tenant"] = bot_id
     priv = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
     if bot_id == 0:
@@ -823,9 +833,9 @@ def add_handlers(application, bot_id):
         "wallet": finance.wallet_cmd, "topup": topup_cmd, "invite": growth.invite_cmd, "agency": growth.agency_cmd,
         "withdraw": withdraw_cmd, "history": downloads.history_cmd, "welcome": welcome_cmd, "price": price_cmd,
         "botname": botname_cmd, "support": support.support_cmd, "account": users.account_cmd, "prefs": users.prefs_cmd}
-    buttons = {DOWNLOAD: download_hint, SUB: quota_cmd, WALLET: finance.wallet_cmd, INVITE: growth.invite_cmd, AGENCY: growth.agency_cmd,
-               HISTORY: downloads.history_cmd, HELP: help_cmd, SUPPORT: support.support_cmd, MANAGE: manage,
-               ACCOUNT: users.account_cmd, PREFS: users.prefs_cmd}
+    buttons = {"download": download_hint, "sub": quota_cmd, "wallet": finance.wallet_cmd, "invite": growth.invite_cmd,
+               "agency": growth.agency_cmd, "history": downloads.history_cmd, "help": help_cmd,
+               "support": support.support_cmd, "manage": manage, "account": users.account_cmd, "prefs": users.prefs_cmd}
     if bot_id == 0:
         commands.update({
             "newbot": newbot, "bots": mybots, "admin": admin_cmd, "plans_admin": plans_admin, "addplan": addplan,
@@ -836,7 +846,7 @@ def add_handlers(application, bot_id):
             "block": block(True), "unblock": block(False), "revoke": revoke_cmd, "set": set_cmd,
             "settings": settings_cmd, "setlog": setlog_cmd, "broadcast": broadcast_cmd, "backup": backup_cmd,
             "finduser": users.finduser_cmd, "note": users.note_cmd, "addadmin": users.addadmin_cmd})
-        buttons[MYBOTS] = mybots
+        buttons["mybots"] = mybots
     for name, fn in commands.items():
         application.add_handler(CommandHandler(name, fn, filters=priv))
     for pattern, fn in ((r"^(buy|pay|code):", finance.on_purchase), (r"^w:", finance.on_wallet),
@@ -845,11 +855,11 @@ def add_handlers(application, bot_id):
                         (r"^plans$", plans_cmd), (r"^tk:", support.on_user), (r"^ta:", support.on_staff),
                         (r"^bc:", broadcast.on_broadcast), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),
                         (r"^rep:", on_report), (r"^dl:", downloads.on_download), (r"^tog:", toggle_bot),
-                        (r"^acc:", users.on_account), (r"^adm:", users.on_admin)):
+                        (r"^acc:", users.on_account), (r"^adm:", users.on_admin), (r"^ed:", editor.on_editor)):
         application.add_handler(CallbackQueryHandler(fn, pattern=pattern))
     application.add_error_handler(on_error)
-    for label, fn in buttons.items():
-        application.add_handler(MessageHandler(filters.Text([label]) & priv, fn))
+    for name, fn in buttons.items():
+        application.add_handler(MessageHandler(MenuButton(name) & priv, fn))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & priv, on_link))
     application.add_handler(MessageHandler((filters.PHOTO | filters.VIDEO | filters.Document.ALL) & priv, on_media))
 

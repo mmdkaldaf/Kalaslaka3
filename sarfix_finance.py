@@ -7,6 +7,7 @@ from telegram import InlineKeyboardButton as Btn
 
 import sarfix_bots as b
 import sarfix_core as core
+import sarfix_texts as tx
 import sarfix_users as users
 
 PAGE = 8
@@ -50,16 +51,16 @@ def number(text):
     return int(text)
 
 
-def back(data, title="↩️ بازگشت"):
-    return [Btn(title, callback_data=data)]
+def back(data, title=None):
+    return [Btn(title or "↩️ بازگشت", callback_data=data)]
 
 
 def nav(prefix, page, total):
     row = []
     if page > 0:
-        row.append(Btn("◀️ جدیدتر", callback_data=f"{prefix}:{page - 1}"))
+        row.append(Btn(tx.t("btn.newer"), callback_data=f"{prefix}:{page - 1}"))
     if (page + 1) * PAGE < total:
-        row.append(Btn("قدیمی‌تر ▶️", callback_data=f"{prefix}:{page + 1}"))
+        row.append(Btn(tx.t("btn.older"), callback_data=f"{prefix}:{page + 1}"))
     return [row] if row else []
 
 
@@ -70,7 +71,8 @@ def ledger_lines(rows):
 
 async def ask(update, ctx, state, text, cancel, extra=()):
     ctx.user_data["ask"] = state
-    await show(update, text, [*extra, back(cancel, "✖️ انصراف")])
+    title = "✖️ انصراف" if cancel.startswith(("fin:", "p:", "adm:", "gr:", "ta:", "bc:")) else tx.t("btn.cancel_input")
+    await show(update, text, [*extra, back(cancel, title)])
 
 
 # ---------------- خرید با تأیید ----------------
@@ -79,16 +81,15 @@ def confirm_view(bot_id, uid, plan_id, code=None):
     if not plan or plan_id not in [p["id"] for p in b.STORE.sellable_plans()]:
         raise core.UserError("این پلن فروخته نمی‌شود.")
     price = b.STORE.quote(bot_id, plan, code, uid)
-    lines = [f"🛒 {plan['title']}", plan["description"] or "",
-             f"{core.human_bytes(plan['volume_bytes'])} · {plan['days']} روز",
-             f"قیمت: {b.money(price)}" + (f" (کد {code})" if code else ""),
-             f"موجودی کیف پول: {b.money(b.STORE.balance(bot_id, uid))}"]
-    buttons = [[Btn("✅ تأیید و پرداخت از کیف پول", callback_data=f"pay:{plan_id}:{price}:{code or ''}:{secrets.token_hex(4)}")]]
+    text = tx.t("wallet.confirm", title=plan["title"], description=plan["description"] or "",
+                size=core.human_bytes(plan["volume_bytes"]), days=plan["days"], price=b.money(price),
+                code=f" (کد {code})" if code else "", balance=b.money(b.STORE.balance(bot_id, uid)))
+    buttons = [[Btn(tx.t("btn.pay"), callback_data=f"pay:{plan_id}:{price}:{code or ''}:{secrets.token_hex(4)}")]]
     if not code:
-        buttons.append([Btn("🎟 کد تخفیف دارم", callback_data=f"code:{plan_id}")])
+        buttons.append([Btn(tx.t("btn.discount"), callback_data=f"code:{plan_id}")])
     if b.STORE.balance(bot_id, uid) < price:
-        buttons.append(back("w:home", "👛 کیف پول"))
-    return "\n".join(x for x in lines if x), buttons + [back("plans")]
+        buttons.append(back("w:home", tx.t("btn.wallet")))
+    return "\n".join(x for x in text.split("\n") if x), buttons + [back("plans", tx.t("btn.back"))]
 
 
 @b.handler
@@ -101,14 +102,14 @@ async def on_purchase(update, ctx):
         if action == "buy":
             return await show(update, *confirm_view(bot_id, uid, plan_id))
         if action == "code":
-            return await ask(update, ctx, ("code", plan_id), "کد تخفیف را بفرست.", f"buy:{plan_id}")
+            return await ask(update, ctx, ("code", plan_id), tx.t("wallet.ask_code"), f"buy:{plan_id}")
         # کلید یکتا = همان صفحه‌ی تأیید؛ دو بار زدن دکمه دو بار پول کم نمی‌کند
         pid = b.STORE.buy(bot_id, uid, plan_id, f"btn:{bot_id}:{uid}:{args[3]}",
                     code=args[2] or None, expected=int(args[1]))
     except core.UserError:
         await q.answer()
         raise
-    await show(update, "✅ پلن فعال شد.", [back("w:subs", "📦 اشتراک‌های من"), back("w:home", "👛 کیف پول")])
+    await show(update, tx.t("wallet.bought"), [back("w:subs", tx.t("btn.subs")), back("w:home", tx.t("btn.wallet"))])
     import sarfix_notify as notices
     await notices.receipt(pid)
 
@@ -116,22 +117,23 @@ async def on_purchase(update, ctx):
 # ---------------- کیف پول کاربر ----------------
 def wallet_view(bot_id, uid):
     info = b.STORE.setting("payment_info")
-    lines = [f"👛 موجودی: {b.money(b.STORE.balance(bot_id, uid))}",
-             f"درآمد قابل برداشت: {b.money(b.STORE.balance(bot_id, uid, 'earnings'))}",
-             f"\nافزایش موجودی (واریز دستی):\n{info}" if info else "\nافزایش موجودی هنوز فعال نیست."]
-    buttons = [[Btn("➕ ثبت واریز", callback_data="w:top")]] if info else []
-    buttons += [[Btn("🧾 تراکنش‌ها", callback_data="w:tx:0"), Btn("💳 واریزهای من", callback_data="w:pays")],
-                [Btn("📦 اشتراک‌های من", callback_data="w:subs"), Btn("🛒 پلن‌ها", callback_data="plans")],
-                [Btn("🏧 برداشت درآمد", callback_data="w:wd"), Btn("🎁 کد هدیه", callback_data="g:gift")]]
-    return "\n".join(lines), buttons
+    extra = tx.t("wallet.how_to_pay", info=info) if info else "\n" + tx.t("wallet.no_topup")
+    text = tx.t("wallet.home", balance=b.money(b.STORE.balance(bot_id, uid)),
+                earnings=b.money(b.STORE.balance(bot_id, uid, "earnings")), extra=extra)
+    calls = {"btn.topup": "w:top", "btn.tx": "w:tx:0", "btn.pays": "w:pays", "btn.subs": "w:subs",
+             "btn.plans": "plans", "btn.withdraw": "w:wd", "btn.gift": "g:gift"}
+    if not info:
+        del calls["btn.topup"]
+    return text, tx.arrange("wallet", {k: Btn(tx.t(k), callback_data=data) for k, data in calls.items()})
 
 
 def payments_view(bot_id, uid):
     rows = b.STORE.q("SELECT * FROM topups WHERE bot_id = ? AND user_id = ? ORDER BY id DESC LIMIT 8", bot_id, uid)
     lines = [f"#{r['id']} · {b.money(r['amount'])} · {STATUS[r['status']]} · {date(r['created_at'])}" for r in rows]
-    buttons = [[Btn(f"لغو درخواست #{r['id']}", callback_data=f"w:cx:{r['id']}")]
+    buttons = [[Btn(tx.t("wallet.cancel_topup", number=r["id"]), callback_data=f"w:cx:{r['id']}")]
                for r in rows if r["status"] == "pending"]
-    return "💳 واریزهای من\n" + ("\n".join(lines) or "موردی نیست."), buttons + [back("w:home")]
+    return (tx.t("wallet.pays", lines="\n".join(lines) or tx.t("wallet.none")),
+            buttons + [back("w:home", tx.t("btn.back"))])
 
 
 def subs_view(bot_id, uid):
@@ -144,9 +146,9 @@ def subs_view(bot_id, uid):
         left = max(0, s["volume_bytes"] - s["used_bytes"] - s["reserved_bytes"])
         lines.append(f"{s['title']} · {state} · تا {date(s['expires_at'])} · باقی‌مانده {core.human_bytes(left)}")
         if s["plan_id"] in sellable:
-            renew[s["plan_id"]] = [Btn(f"🔁 تمدید {s['title']}", callback_data=f"buy:{s['plan_id']}")]
-    return "📦 اشتراک‌های من\n" + ("\n".join(lines) or "اشتراکی نداری."), \
-        list(renew.values()) + [back("plans", "🛒 پلن‌ها"), back("w:home")]
+            renew[s["plan_id"]] = [Btn(tx.t("btn.renew", title=s["title"]), callback_data=f"buy:{s['plan_id']}")]
+    return tx.t("wallet.subs", lines="\n".join(lines) or tx.t("wallet.no_subs")), \
+        list(renew.values()) + [back("plans", tx.t("btn.plans")), back("w:home", tx.t("btn.back"))]
 
 
 @b.handler
@@ -161,16 +163,17 @@ async def on_wallet(update, ctx):
     bot_id, uid = b.tenant(ctx), update.effective_user.id
     if action == "top":
         if not b.STORE.setting("payment_info"):
-            return await q.answer("افزایش موجودی هنوز فعال نیست.", show_alert=True)
-        return await ask(update, ctx, ("top",), "مبلغ واریزشده را بفرست (عدد).", "w:home")
+            return await q.answer(tx.t("wallet.no_topup")[:200], show_alert=True)
+        return await ask(update, ctx, ("top",), tx.t("wallet.ask_amount"), "w:home")
     if action == "wd":
         earned = b.STORE.withdrawable(bot_id, uid)
         if earned <= 0 or earned < int(b.STORE.setting("min_withdraw")):
             rows = b.STORE.q("SELECT * FROM withdrawals WHERE bot_id = ? AND user_id = ? ORDER BY id DESC LIMIT 5",
                              bot_id, uid)
             past = "".join(f"\n#{r['id']} · {b.money(r['amount'])} · {STATUS[r['status']]}" for r in rows)
-            return await show(update, f"درآمد قابل برداشت کافی نیست: {b.money(earned)}{past}", [back("w:home")])
-        return await ask(update, ctx, ("wd",), f"درآمد قابل برداشت: {b.money(earned)}\nمبلغ برداشت را بفرست.", "w:home")
+            return await show(update, tx.t("wallet.not_enough", earnings=b.money(earned), extra=past),
+                              [back("w:home", tx.t("btn.back"))])
+        return await ask(update, ctx, ("wd",), tx.t("wallet.ask_withdraw", earnings=b.money(earned)), "w:home")
     if action == "cx":
         try:
             b.STORE.cancel_topup(int(args[0]), bot_id, uid)
@@ -181,8 +184,8 @@ async def on_wallet(update, ctx):
     elif action == "tx":
         page = max(0, int(args[0]))
         rows, total = b.STORE.ledger_page(bot_id, uid, page, PAGE)
-        view = ("🧾 تراکنش‌ها\n" + ("\n".join(ledger_lines(rows)) or "موردی نیست."),
-                nav("w:tx", page, total) + [back("w:home")])
+        view = (tx.t("wallet.tx", lines="\n".join(ledger_lines(rows)) or tx.t("wallet.none")),
+                nav("w:tx", page, total) + [back("w:home", tx.t("btn.back"))])
     else:
         view = {"pays": payments_view, "subs": subs_view}.get(action, wallet_view)(bot_id, uid)
     await show(update, *view)
@@ -498,17 +501,17 @@ async def on_input(update, ctx, state):
             if amount <= 0:
                 raise core.UserError("مبلغ نامعتبر")
             ctx.user_data["ask"] = ("note", amount)
-            await update.message.reply_text("کد پیگیری واریز را بفرست.")
+            await update.message.reply_text(tx.t("wallet.ask_note"))
         elif kind == "note":
             if not b.STORE.setting("payment_info"):
-                raise core.UserError("افزایش موجودی هنوز فعال نیست.")
+                raise core.UserError(tx.t("wallet.no_topup"))
             await b.submit_topup(update, bot_id, uid, state[1], text)
         elif kind == "wd":
             amount = number(text)
             if not 0 < amount <= b.STORE.withdrawable(bot_id, uid):
                 raise core.UserError("مبلغ نامعتبر یا بیشتر از درآمد است.")
             ctx.user_data["ask"] = ("dest", amount)
-            await update.message.reply_text("شماره کارت مقصد را بفرست.")
+            await update.message.reply_text(tx.t("wallet.ask_card"))
         elif kind == "dest":
             await b.submit_withdrawal(update, bot_id, uid, state[1], text)
         elif kind == "pnew":

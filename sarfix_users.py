@@ -10,6 +10,7 @@ import sarfix_core as core
 import sarfix_downloads as dl
 import sarfix_roles as roles
 import sarfix_settings as conf
+import sarfix_texts as tx
 
 PAGE = 8
 FILTERS = {"all": "همه", "active": "فعال", "new": "جدید", "subs": "اشتراک‌دار", "nosubs": "بی‌اشتراک",
@@ -21,7 +22,7 @@ def date(ts):
     return time.strftime("%Y-%m-%d", time.gmtime(ts)) if ts else "—"
 
 
-ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:")
+ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:")
 MAIN_MENU = "🏠 منوی اصلی"
 
 
@@ -60,28 +61,24 @@ def account_view(bot_id, uid):
     u = b.STORE.user(bot_id, uid)
     done = b.STORE.one("SELECT COUNT(*) c, COALESCE(SUM(bytes),0) s FROM jobs "
                        "WHERE bot_id = ? AND user_id = ? AND status = 'done'", bot_id, uid)
-    lines = [f"👤 {u['first_name'] or ''}" + (f" (@{u['username']})" if u["username"] else ""),
-             f"شناسه: {uid}", f"عضویت: {date(u['created_at'])}",
-             f"اشتراک فعال: {len(b.STORE.active_subs(bot_id, uid))}",
-             f"دانلود موفق: {done['c']} · {core.human_bytes(done['s'])}",
-             f"کیف پول: {b.money(b.STORE.balance(bot_id, uid))}",
-             f"درآمد قابل برداشت: {b.money(b.STORE.balance(bot_id, uid, 'earnings'))}"]
     role = b.STORE.admin_row(uid) if bot_id == 0 else None
     if bot_id == 0 and uid == b.rs.OWNER_ID:
-        lines.append("نقش: مالک")
-    elif role:
-        lines.append(f"نقش: {roles.ROLES[role['role']][0]}")
-    return "\n".join(lines), [[Btn("🔧 تنظیمات", callback_data="acc:prefs")],
-                              [Btn("🛒 پلن‌ها", callback_data="plans")]]
+        role_line = "\nنقش: مالک"
+    else:
+        role_line = f"\nنقش: {roles.ROLES[role['role']][0]}" if role else ""
+    text = tx.t("account.home", name=u["first_name"] or "", username=f" (@{u['username']})" if u["username"] else "",
+                id=uid, date=date(u["created_at"]), subs=len(b.STORE.active_subs(bot_id, uid)),
+                downloads=done["c"], size=core.human_bytes(done["s"]), balance=b.money(b.STORE.balance(bot_id, uid)),
+                earnings=b.money(b.STORE.balance(bot_id, uid, "earnings")), role=role_line)
+    calls = {"btn.prefs": "acc:prefs", "btn.plans": "plans"}
+    return text, tx.arrange("account", {k: Btn(tx.t(k), callback_data=data) for k, data in calls.items()})
 
 
 def prefs_view(bot_id, uid):
     on = bool(b.STORE.user(bot_id, uid)["notify"])
-    return (f"پیام‌های همگانی: {'روشن' if on else 'خاموش'}\n"
-            "اعلان‌های خرید، پرداخت و تیکت خودت جدا از این گزینه‌اند.",
-            [[Btn("خاموش کردن پیام همگانی" if on else "روشن کردن پیام همگانی",
-                  callback_data=f"acc:notify:{int(not on)}")],
-             [Btn("↩️ بازگشت", callback_data="acc:me")]])
+    return (tx.t("account.prefs_on" if on else "account.prefs_off"),
+            [[Btn(tx.t("btn.broadcast_off" if on else "btn.broadcast_on"), callback_data=f"acc:notify:{int(not on)}")],
+             [Btn(tx.t("btn.back"), callback_data="acc:me")]])
 
 
 @b.handler
@@ -225,6 +222,7 @@ async def addadmin_cmd(update, ctx):
 
 # ---------------- گزارش عملیات ----------------
 ACTIONS = {
+    "text": "تغییر متن", "menu": "تغییر چیدمان",
     "addplan": "ساخت پلن", "setplan": "ویرایش پلن", "plan_deleted": "حذف پلن", "adjust": "اصلاح کیف پول",
     "agent": "وضعیت نماینده", "agent_percent": "درصد نماینده", "backup": "پشتیبان‌گیری", "ban": "مسدودی ربات",
     "broadcast": "پیام همگانی", "broadcast_stop": "توقف پیام همگانی", "campaign": "کمپین", "cleanup": "پاکسازی",
@@ -269,6 +267,10 @@ def audit_text(action, detail):
         for old, new in (("links=", "لینک "), ("files=", "فایل "), ("active=1", "فعال"), ("active=0", "متوقف"),
                          ("bot=-1", "همه‌ی ربات‌ها"), ("bot=", "ربات "), ("=None", " · عمومی"), ("=", " · ")):
             detail = detail.replace(old, new)
+    if action == "text":
+        detail = tx.TEXTS[detail][1] if detail in tx.TEXTS else ""
+    elif action == "menu":
+        detail = tx.MENUS[detail][0] if detail in tx.MENUS else ""
     return f"{ACTIONS.get(action, action)} {detail[:60]}".strip()
 
 

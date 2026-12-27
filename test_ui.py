@@ -5,6 +5,7 @@ import test_platform as base  # Bot API ساختگی
 import sarfix_bots as bots
 import sarfix_commands as cmds
 import sarfix_settings as conf
+import sarfix_texts as tx
 import reader_setup_bot as rs
 
 
@@ -122,6 +123,65 @@ class Panel(UiFlow):
         for name in names:
             self.assertFalse([t for t in everything if name in t], name)
         self.assertTrue({"p:st:payment_info", "fin:plans", "gr:set", "p:dep", "p:sec"} <= seen)
+
+
+class Editor(UiFlow):
+    async def test_owner_edits_previews_saves_and_resets_a_text(self):
+        key = "dl.not_link"
+        text, buttons = await self.press(self.mother, 1, f"ed:k:{key}")
+        self.assertIn(tx.TEXTS[key][2], text)
+        self.assertTrue({f"ed:e:{key}", f"ed:v:{key}", "adm:home"} <= set(buttons))
+        await self.press(self.mother, 1, f"ed:e:{key}")
+        preview = await self.say(self.mother, 1, "لینک بفرست: https://t.me/name/5")  # متن لینک‌دار دانلود نمی‌شود
+        self.assertIn("پیش‌نمایش", preview)
+        self.assertIsNone(self.s.ui_text(key))
+        await self.press(self.mother, 1, f"ed:s:{key}")
+        self.assertEqual(await self.say(self.mother, 9, "سلام"), "لینک بفرست: https://t.me/name/5")
+        await self.press(self.mother, 1, f"ed:ry:{key}")
+        self.assertEqual(await self.say(self.mother, 9, "سلام"), tx.TEXTS[key][2])
+
+    async def test_variables_are_checked_and_filled(self):
+        await self.press(self.mother, 1, "ed:e:wallet.topup_sent")
+        self.assertIn("متغیر ناشناخته", await self.say(self.mother, 1, "ثبت شد {amount}"))
+        await self.say(self.mother, 1, "واریز {number} ثبت شد")
+        await self.press(self.mother, 1, "ed:s:wallet.topup_sent")
+        self.assertEqual(tx.t("wallet.topup_sent", number=4), "واریز 4 ثبت شد")
+        self.assertEqual(tx.t("wallet.topup_sent", number="{number}"), "واریز {number} ثبت شد")
+
+    async def test_edited_error_text_is_shown(self):
+        self.s.set_ui_text("err.invite_link", "این لینک دعوت است؛ لینک پیام بفرست.", 1)
+        self.assertEqual(await self.say(self.mother, 9, "https://t.me/+abcdefghijk"),
+                         "❌ این لینک دعوت است؛ لینک پیام بفرست.")
+
+    async def test_only_owner_may_edit(self):
+        self.s.set_role(50, "admin", 1)
+        self.assertNotIn("ed:home", (await self.press(self.mother, 50, "adm:home"))[1])
+        for data in ("ed:home", "ed:ry:dl.not_link", "ed:h:main:0"):
+            await self.press(self.mother, 50, data)
+        self.assertEqual(self.s.ui_menu("main"), {})
+
+    async def test_menu_rename_order_and_hide(self):
+        await self.press(self.mother, 1, "ed:e:menu.help")
+        self.assertIn("همین اسم", tx.problem("menu.help", "💰 کیف پول"))
+        await self.say(self.mother, 1, "❓ کمک")
+        await self.press(self.mother, 1, "ed:s:menu.help")
+        await self.press(self.mother, 1, "ed:dn:main:0")
+        await self.press(self.mother, 1, "ed:h:main:2")
+        keyboard = [[k.text for k in row] for row in bots.menu(0, 9).keyboard]
+        flat = [x for row in keyboard for x in row]
+        self.assertEqual(flat[:2], ["📦 اشتراک من", "⬇️ دانلود"])
+        self.assertNotIn("💰 کیف پول", flat)
+        self.assertIn("❓ کمک", flat)
+        for label in ("❓ کمک", "📖 راهنما"):  # صفحه‌کلید قدیمی هم کار می‌کند
+            self.assertIn("/account", await self.say(self.mother, 9, label))
+        await self.press(self.mother, 1, "ed:mr:main")
+        self.assertIn("💰 کیف پول", [k.text for row in bots.menu(0, 9).keyboard for k in row])
+
+    async def test_inline_menu_can_be_hidden(self):
+        self.assertIn("g:gift", (await self.press(self.mother, 9, "w:home"))[1])
+        order = [k for k, _ in tx.layout("wallet")]
+        await self.press(self.mother, 1, f"ed:h:wallet:{order.index('btn.gift')}")
+        self.assertNotIn("g:gift", (await self.press(self.mother, 9, "w:home"))[1])
 
 
 if __name__ == "__main__":

@@ -182,7 +182,14 @@ CREATE TABLE errors (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NUL
     "CREATE TRIGGER errors_tenant_update BEFORE UPDATE OF bot_id ON errors WHEN NEW.bot_id != OLD.bot_id "
     "BEGIN SELECT RAISE(ABORT, 'tenant is immutable'); END;\n")
 
-MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9]
+# متن‌ها و چیدمانی که مالک عوض کرده؛ نبودن ردیف = پیش‌فرض کد.
+V10 = """
+CREATE TABLE ui_texts (key TEXT PRIMARY KEY, value TEXT NOT NULL, actor INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE ui_menu (menu TEXT NOT NULL, key TEXT NOT NULL, position INTEGER NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (menu, key));
+"""
+
+MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10]
 
 
 def _has_data(db):

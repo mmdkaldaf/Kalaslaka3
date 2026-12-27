@@ -9,6 +9,7 @@ from telegram.error import TelegramError
 import reader_setup_bot as rs
 import sarfix_bots as b
 import sarfix_core as core
+import sarfix_texts as tx
 import sarfix_deploy as deploy
 import sarfix_downloads as dl
 import sarfix_finance as fin
@@ -58,6 +59,7 @@ def home_buttons(uid):
         (may("reports.view", "finance.view"), "📈 گزارش‌ها", "p:reps"),
         (may("reports.view"), "🚦 منابع و سلامت", "p:res"),
         (may("settings.manage"), "⚙️ تنظیمات", "p:set:0"),
+        (owner, "✏️ متن‌ها و دکمه‌ها", "ed:home"),
         (owner, "🛡 مدیران و مجوزها", "adm:staff"),
         (owner, "🔒 امنیت", "p:sec"), (owner, "🚀 استقرار", "p:dep"),
         (may("audit.view"), "🧾 گزارش عملیات", "adm:audit:0"),
@@ -701,7 +703,7 @@ async def on_input(update, ctx, state):
             if not b.STORE.user(state[1], state[2]) or not application:
                 raise core.UserError("کاربر پیدا نشد یا ربات خاموش است.")
             try:
-                await application.bot.send_message(state[2], f"📨 پیام مدیریت:\n{text[:3500]}")
+                await application.bot.send_message(state[2], tx.t("notice.admin_message", body=text[:3500]))
                 result = "✅ پیام فرستاده شد."
             except TelegramError:
                 result = "❌ ارسال نشد (شاید کاربر ربات را بسته)."
