@@ -201,7 +201,15 @@ ALTER TABLE topups ADD COLUMN receipt_file TEXT;
 ALTER TABLE topups ADD COLUMN receipt_uid TEXT;
 """
 
-MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11]
+# دانلود Streaming: وضعیت فایل هر لینک (fetching / ready / failed)، نسل توکن و این‌که لینک باز شده یا نه.
+V12 = """
+ALTER TABLE links ADD COLUMN state TEXT NOT NULL DEFAULT 'ready';
+ALTER TABLE links ADD COLUMN gen INTEGER;
+ALTER TABLE links ADD COLUMN opened INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX links_path ON links (path);
+"""
+
+MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12]
 
 
 def _has_data(db):

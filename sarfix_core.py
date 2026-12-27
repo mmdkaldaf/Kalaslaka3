@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """SARFIX — منطق خالص و قابل‌تست: لینک‌ها، توکن امضاشده، سیاست دسترسی، سهمیه، ذخیره‌ی لینک‌ها.
 (بدون وابستگی به تلگرام؛ SQL با پارامترهای :name تا بعداً به PostgreSQL منتقل شود.)"""
-import os, re, hmac, hashlib, secrets, sqlite3, time
+import os, re, hmac, base64, hashlib, secrets, sqlite3, time
 
 LINK = re.compile(r"(?:https?://)?t\.me/(?:(c)/(\d+)|([A-Za-z0-9_]{4,}))/(?:\d+/)?(\d+)")
 INVITE = re.compile(r"t\.me/(?:\+|joinchat/)([A-Za-z0-9_-]+)")
@@ -27,6 +27,14 @@ def parse_invite(text):
 # ---------- توکن امضاشده ----------
 def make_token(secret: bytes):
     raw = secrets.token_urlsafe(24)
+    sig = hmac.new(secret, raw.encode(), hashlib.sha256).hexdigest()[:20]
+    token = f"{raw}.{sig}"
+    return token, hashlib.sha256(token.encode()).hexdigest()
+
+
+def derive_token(secret: bytes, label: str):
+    """توکن امضاشده‌ی تکرارپذیر برای یک برچسب (لینک و نسل آن)."""
+    raw = base64.urlsafe_b64encode(hmac.new(secret, label.encode(), hashlib.sha256).digest()[:24]).decode()
     sig = hmac.new(secret, raw.encode(), hashlib.sha256).hexdigest()[:20]
     token = f"{raw}.{sig}"
     return token, hashlib.sha256(token.encode()).hexdigest()

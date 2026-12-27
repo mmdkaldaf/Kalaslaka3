@@ -6,8 +6,7 @@
 متغیرهای لازم: BOT_TOKEN OWNER_ID API_ID API_HASH TOKEN_ENCRYPTION_KEY PUBLIC_BASE_URL
 اختیاری: OPEN_TO_PUBLIC=1  ALLOWED_IDS=1,2  FREE_DAILY_BYTES  MAX_FILE_BYTES  PUBLIC_TTL_HOURS ..."""
 import os, re, sys, time, asyncio, logging, secrets, shutil, hashlib, hmac, heapq, itertools
-from contextlib import asynccontextmanager
-from urllib.parse import quote
+from contextlib import asynccontextmanager, AsyncExitStack
 from aiohttp import web
 from telethon.errors import ChannelPrivateError, FloodWaitError
 
@@ -19,6 +18,7 @@ if __name__ == "__main__":  # پیش از خواندن تنظیمات و باز�
 import reader_setup_bot as rs
 import sarfix_core as core
 import sarfix_platform as platform
+import sarfix_stream as stream
 
 log = logging.getLogger("sarfix")
 GB = 1024 ** 3
@@ -120,29 +120,110 @@ def pick_label(labels):
     return labels[_rr["i"]]
 
 
-async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None, bot_id=0, job_id=None):
-    """منطق اصلی؛ همه‌ی وابستگی‌ها تزریق می‌شوند تا قابل تست باشد."""
+def file_key(info, msg, bot_id, uid):
+    """شناسه‌ی پایدار فایل تلگرام؛ همان فایل از هر پیام یا ربات یک بار دریافت می‌شود."""
+    media = getattr(msg.photo, "id", None) or getattr(msg.document, "id", None)
+    if media:
+        source = f"{'photo' if msg.photo else 'document'}:{media}"
+    elif info.get("file"):
+        source = f"upload:{bot_id}:{uid}:{msg.id}"
+    else:
+        source = f"message:{info['chat']}:{msg.id}"
+    return hashlib.sha256(f"{source}:{msg.file.size}".encode()).hexdigest()[:32]
+
+
+def link_url(row, cfg=None, store=None, rotate=False):
+    """آدرس لینک از شماره و «نسل» آن ساخته می‌شود تا پس از تلاش دوباره یا Restart همان آدرس قبلی باشد.
+    rotate=True آدرس تازه می‌دهد و قبلی را از کار می‌اندازد. خود توکن ذخیره نمی‌شود."""
+    cfg, store = cfg or CFG, store or STORE
+    gen = row["gen"]
+    if rotate or gen is None:
+        gen = (gen or 0) + 1
+    token, token_hash = core.derive_token(cfg.secret, f"link:{row['id']}:{row['created_at']}:{gen}")
+    if gen != row["gen"]:
+        store.set_link_token(row["id"], token_hash, gen)
+    return f"{cfg.base_url}/d/{token}"
+
+
+def file_ready(path, size=None):
+    """فایل فقط پس از دریافت کامل در این مسیر می‌نشیند."""
+    return os.path.isfile(path) and (size is None or os.path.getsize(path) == size)
+
+
+def drop_files(path, store=None):
+    """فایل مشترک فقط وقتی پاک می‌شود که هیچ لینک یا دریافتی به آن نیاز نداشته باشد."""
+    if path in stream.FETCHES:
+        return
+    states = {r["state"] for r in (store or STORE).q("SELECT state FROM links WHERE path = ? AND deleted = 0", path)}
+    unused = [stream.part(path)] if "fetching" not in states else []
+    if not states - {"failed"}:
+        unused.append(path)
+    for name in unused:
+        try:
+            os.remove(name)
+        except FileNotFoundError:
+            pass
+
+
+def fail_link(link_id, store=None):
+    """لینکی که فایلش کامل نشد؛ دیگر چیزی تحویل نمی‌دهد."""
+    store = store or STORE
+    row = store.link(link_id)
+    if row and row["state"] != "ready":  # دوباره صدا زدن، فایلِ مانده را هم پاک می‌کند
+        store.set_link(link_id, state="failed")
+        drop_files(row["path"], store)
+
+
+async def fetch_file(fetch, resources, client, msg, path, size, priority, timeout, job_id):
+    """دریافت از تلگرام، مستقل از سرعت و اتصال کاربر. resources اتصال Reader را تا پایان باز نگه می‌دارد."""
+    async with resources:
+        async with SEM.slot(priority):
+            fetch.started = True
+            target = stream.part(path)
+            # تلتون ممکن است پسوند به نام اضافه کند؛ مسیر واقعی را برمی‌گرداند
+            got, started, fetched = target, time.monotonic(), False
+            try:
+                got = await asyncio.wait_for(client.download_media(msg, file=target), timeout) or target
+                fetched = True
+            finally:  # در شکست، حجمِ تا آن لحظه رسیده ثبت می‌شود
+                log_speed("telegram_fetch", os.path.getsize(got) if os.path.exists(got) else 0, started,
+                          fetched, job=job_id)
+            actual = os.path.getsize(got)
+            if size and actual < size:
+                raise ConnectionError("incomplete file from Telegram")
+            if size and actual > size:
+                raise UserError("حجم دریافت‌شده با حجم اعلامی تلگرام یکی نیست؛ دوباره بفرست.")
+            os.replace(got, path)
+            return actual
+
+
+async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None, bot_id=0, job_id=None,
+                       on_link=None, priority=1, timeout=None):
+    """منطق اصلی؛ همه‌ی وابستگی‌ها تزریق می‌شوند تا قابل تست باشد.
+    on_link پس از همه‌ی بررسی‌ها و پیش از پایان دریافت صدا زده می‌شود (لینک فوری)."""
     # مالک فقط در ربات مادر دسترسی ویژه دارد (دارنده‌ی توکن ربات فرزند چت‌های آن را کنترل می‌کند)
     is_owner = bot_id == 0 and uid == rs.OWNER_ID
     granted = info["private"] and store.is_granted(info["chat"], bot_id)
     if info["private"] and not (is_owner or granted):  # پیش از هر تماس Reader؛ وجود پیام هم لو نمی‌رود
         raise UserError(REASON_TEXT["private_not_authorized"])
     upload = info.get("file")  # فایلی که خود کاربر برای همین ربات فرستاده یا فوروارد کرده
-    async with reader_cm() as c:
-        if upload:  # reader_cm اینجا خود ربات است (MTProto)، نه اکانت Reader
-            ent = None
-            msg = await c.get_messages(None, ids=info["msg_id"])
-            # فقط پیامِ گفت‌وگوی همین کاربر با ربات
-            if msg is None or getattr(msg.peer_id, "user_id", None) != uid:
-                raise UserError("فایل پیدا نشد (شاید پیام پاک شده)؛ دوباره بفرست.")
-        else:
-            ent = await resolve(c, info)
-            # فقط کانال/سوپرگروه؛ وگرنه لینک t.me/<کاربر>/<شماره> گفت‌وگوی خصوصی Reader را می‌خواند
-            if not any(getattr(ent, k, False) for k in ("broadcast", "megagroup", "gigagroup")):
-                raise UserError("فقط لینک پیامِ کانال‌ها و گروه‌ها پشتیبانی می‌شود.")
-            msg = await c.get_messages(ent, ids=info["msg_id"])
-            if msg is None:
-                raise UserError("پیام پیدا نشد (شماره‌ی پیام اشتباه است یا پاک شده).")
+    async with AsyncExitStack() as resources:
+        async with asyncio.timeout(timeout):
+            c = await resources.enter_async_context(reader_cm())
+            if upload:  # reader_cm اینجا خود ربات است (MTProto)، نه اکانت Reader
+                ent = None
+                msg = await c.get_messages(None, ids=info["msg_id"])
+                # فقط پیامِ گفت‌وگوی همین کاربر با ربات
+                if msg is None or getattr(msg.peer_id, "user_id", None) != uid:
+                    raise UserError("فایل پیدا نشد (شاید پیام پاک شده)؛ دوباره بفرست.")
+            else:
+                ent = await resolve(c, info)
+                # فقط کانال/سوپرگروه؛ وگرنه لینک t.me/<کاربر>/<شماره> گفت‌وگوی خصوصی Reader را می‌خواند
+                if not any(getattr(ent, k, False) for k in ("broadcast", "megagroup", "gigagroup")):
+                    raise UserError("فقط لینک پیامِ کانال‌ها و گروه‌ها پشتیبانی می‌شود.")
+                msg = await c.get_messages(ent, ids=info["msg_id"])
+                if msg is None:
+                    raise UserError("پیام پیدا نشد (شماره‌ی پیام اشتباه است یا پاک شده).")
         if not (msg.photo or msg.document) or not msg.file:
             raise UserError("این پیام فایل ندارد (فقط متن است).")
         protected = bool(getattr(ent, "noforwards", False) or getattr(msg, "noforwards", False))
@@ -152,50 +233,99 @@ async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None,
         if not ok:
             raise UserError(REASON_TEXT[reason])
         size = msg.file.size or cfg.unknown_size
+        exact = bool(msg.file.size)  # بدون حجم دقیق، لینک پس از پایان دریافت داده می‌شود
         if size > max(store.limit("max_file_mb", cfg), store.free_limits(cfg)[1], max((x["max_file_bytes"] or 0 for x in store.active_subs(bot_id, uid)), default=0)):
             raise UserError(f"حجم فایل ({core.human_bytes(size)}) بیشتر از سقف مجاز است.")
-        # حجمی که دانلودهای در جریان هنوز ننوشته‌اند هم کنار گذاشته می‌شود
-        pending = sum(max(n - (os.path.getsize(p) if os.path.exists(p) else 0), 0) for p, n in INFLIGHT.items())
-        if size * 1.1 > shutil.disk_usage(cfg.files_dir).free - pending:
-            raise UserError("فضای سرور فعلاً کافی نیست؛ کمی بعد دوباره امتحان کن.")
-        usage = store.begin_usage(bot_id, uid, size, cfg, job_id)
-        name = safe_name(msg.file.name or f"file_{msg.id}{msg.file.ext or ''}")
-        path = os.path.join(cfg.files_dir, f"{secrets.token_hex(8)}_{name}")
-        key = path
-        INFLIGHT[key] = size
-        try:
-            # تلتون ممکن است پسوند به نام اضافه کند؛ مسیر واقعی را برمی‌گرداند
-            started, fetched = time.monotonic(), False
-            try:
-                path = await c.download_media(msg, file=path, progress_callback=progress) or path
-                fetched = True
-            finally:  # در شکست، حجمِ تا آن لحظه رسیده ثبت می‌شود
-                log_speed("telegram_fetch", os.path.getsize(path) if os.path.exists(path) else 0, started,
-                          fetched, job=job_id)
-            actual = os.path.getsize(path)
-            # مجوز ممکن است در حین دریافت لغو شده باشد
-            if info["private"] and not (is_owner or store.is_granted(info["chat"], bot_id)):
-                raise UserError(REASON_TEXT["private_not_authorized"])
-        except BaseException:
-            INFLIGHT.pop(key, None)
-            usage.release()
-            if os.path.exists(path):
-                os.remove(path)
-            raise
-        usage.commit(actual)
-    try:
-        token, th = core.make_token(cfg.secret)
+
+        # از اینجا تا ثبت لینک await نیست، تا دو درخواست هم‌زمان دو دریافت یا دو کسر نسازند
+        path = os.path.join(cfg.files_dir, file_key(info, msg, bot_id, uid))
         private = info["private"]
+        scope = "upload" if upload else "private_source" if private else "public_source"
+        chat_id = info["chat"] if private else None
         ttl = store.limit("private_ttl_minutes" if private else "public_ttl_hours", cfg)
         maxd = store.limit("private_max_downloads", cfg) if private else None
-        lid = store.add_link(th, uid, path, name, actual,
-                             "upload" if upload else "private_source" if private else "public_source", ttl, maxd,
-                             bot_id=bot_id, chat_id=info["chat"] if private else None)
-        if job_id:  # از این به بعد اجرای دوباره‌ی همین کار، دوباره دانلود و کسر نمی‌کند
-            store.set_job(job_id, link_id=lid)
-    finally:
-        INFLIGHT.pop(key, None)
-    return {"url": f"{cfg.base_url}/d/{token}", "link_id": lid, "size": actual, "ttl": ttl, "max": maxd, "name": name}
+        name = safe_name(msg.file.name or f"file_{msg.id}{msg.file.ext or ''}")
+
+        def result(row):
+            return {"url": link_url(row, cfg, store), "link_id": row["id"], "size": row["size"],
+                    "ttl": ttl, "max": maxd, "name": row["filename"]}
+
+        def new_link_row(state, nbytes):
+            lid = store.add_link(secrets.token_hex(32), uid, path, name, nbytes, scope, ttl, maxd,
+                                 bot_id=bot_id, chat_id=chat_id)
+            store.set_link(lid, state=state)
+            if job_id:  # از این به بعد اجرای دوباره‌ی همین کار، همین لینک را ادامه می‌دهد
+                store.set_job(job_id, link_id=lid)
+            return store.link(lid)
+
+        job = store.job(job_id) if job_id else None
+        row = store.link(job["link_id"]) if job and job["link_id"] else None
+        if row:
+            if row["path"] != path or row["state"] == "failed" or row["revoked"] or row["deleted"]:
+                raise UserError("این لینک دیگر معتبر نیست؛ پیام را دوباره بفرست.")
+        else:
+            old = store.reusable_link(bot_id, uid, path, scope, chat_id)
+            if old and (old["state"] == "fetching" or file_ready(path, old["size"])):
+                if job_id:  # لینک زنده‌ی همین کاربر برای همین فایل: سهمیه دوباره کم نمی‌شود
+                    store.set_job(job_id, link_id=old["id"])
+                return result(old)
+
+        ready = file_ready(path, size if exact else None)
+        fetch = None if ready else stream.FETCHES.get(path)
+        if not ready and not fetch:
+            # حجمی که دانلودهای در جریان هنوز ننوشته‌اند هم کنار گذاشته می‌شود
+            pending = sum(max(n - (os.path.getsize(p) if os.path.exists(p) else
+                                   os.path.getsize(stream.part(p)) if os.path.exists(stream.part(p)) else 0), 0)
+                          for p, n in INFLIGHT.items())
+            if size * 1.1 > shutil.disk_usage(cfg.files_dir).free - pending:
+                raise UserError("فضای سرور فعلاً کافی نیست؛ کمی بعد دوباره امتحان کن.")
+        usage = store.begin_usage(bot_id, uid, size, cfg, job_id)
+
+        def forget():
+            INFLIGHT.pop(path, None)
+
+        if not ready:
+            if not fetch:
+                INFLIGHT[path] = size
+                held = resources.pop_all()  # اتصال Reader از این به بعد در اختیار کار دریافت است
+                fetch = stream.start(path, size, lambda f: fetch_file(
+                    f, held, c, msg, path, size if exact else None, priority, timeout, job_id), forget)
+            fetch.followers += 1
+        try:
+            if exact and not row:
+                row = new_link_row("ready" if ready else "fetching", size)
+            if fetch:
+                if row and on_link:
+                    await on_link(result(row))
+                actual = await stream.wait(fetch, progress)
+            else:
+                actual = os.path.getsize(path)
+            # مجوز ممکن است در حین دریافت لغو شده باشد
+            if private and not (is_owner or store.is_granted(info["chat"], bot_id)):
+                raise UserError(REASON_TEXT["private_not_authorized"])
+            with store.tx():  # کسر سهمیه و آماده شدن لینک با هم، تا Restart دوباره کسر نکند
+                usage.commit(actual)
+                if row:
+                    store.set_link(row["id"], state="ready")
+            if not row:
+                row = new_link_row("ready", actual)
+        except BaseException:
+            if fetch:
+                stream.leave(fetch, forget)
+                fetch = None
+            job = store.job(job_id) if job_id else None
+            cancelled = bool(job and job["status"] == "cancelled")
+            if cancelled and row and store.link(row["id"])["opened"]:
+                usage.commit(size)  # کاربر از لینک دریافت کرده؛ لغو، سهمیه را برنمی‌گرداند
+            else:
+                usage.release()
+            if row and (cancelled or not job_id):
+                fail_link(row["id"], store)
+            raise
+        finally:
+            if fetch:
+                stream.leave(fetch, forget)
+        return result(store.link(row["id"]))
 
 
 async def process_with_readers(info, uid, labels, cfg, store, reader, resolve, progress=None, **tenant):
@@ -230,48 +360,20 @@ def ttl_text(ttl):
 
 
 def purge(row):
-    try:
-        os.remove(row["path"])
-    except FileNotFoundError:
-        pass
     STORE.mark_deleted(row["id"])
+    drop_files(row["path"])
 
 
 # ---------------- سرور فایل ----------------
 GONE = {"expired": "لینک منقضی شده است.", "limit": "سقف دفعات دانلود این لینک تمام شده است.",
         "revoked": "این لینک حذف شده است."}
+FAILED = "دریافت این فایل از تلگرام کامل نشد و لینک باطل شد. پیام را دوباره برای ربات بفرست."
 
 
-def requested_bytes(request, path):
-    """تعداد بایتی که FileResponse برای این درخواست می‌فرستد (همان منطق Range/If-Range خود aiohttp)."""
-    st = os.stat(path)
-    if_range = request.if_range
-    if if_range is not None and st.st_mtime > if_range.timestamp():
-        return st.st_size
-    try:
-        rng = request.http_range
-    except ValueError:
-        return 0  # 416
-    return len(range(*rng.indices(st.st_size)))
-
-
-class TimedFileResponse(web.FileResponse):
-    """FileResponse بدنه را داخل prepare می‌فرستد؛ پس زمان prepare همان زمان ارسال فایل است."""
-
-    def __init__(self, path, link_id, **kwargs):
-        super().__init__(path, **kwargs)
-        self.link_id = link_id
-
-    async def prepare(self, request):
-        if request.method == "HEAD":
-            return await super().prepare(request)
-        started, sent = time.monotonic(), False
-        try:
-            writer = await super().prepare(request)
-            sent = True
-            return writer
-        finally:
-            log_speed("link_transfer", self.content_length if sent else "-", started, sent, link=self.link_id)
+def requested_bytes(request, row):
+    """تعداد بایتی که برای این درخواست فرستاده می‌شود."""
+    _, first, stop = stream.byte_range(request, row)
+    return stop - first
 
 
 async def handle_dl(request: web.Request):
@@ -281,19 +383,34 @@ async def handle_dl(request: web.Request):
     row = STORE.get_link(th)
     if row and link_closed(row):  # لینک کاربر مسدود یا ربات مسدود هم بسته است
         raise web.HTTPGone(text="این لینک در دسترس نیست.")
-    nbytes = 0
-    if row and request.method != "HEAD" and os.path.exists(row["path"]):
-        nbytes = requested_bytes(request, row["path"])
+    if row and row["state"] == "failed":
+        raise web.HTTPGone(text=FAILED)
+    present = bool(row) and (row["state"] == "fetching" or os.path.exists(row["path"]))
+    nbytes = requested_bytes(request, row) if present and request.method != "HEAD" else 0
     row, err = STORE.claim_download(th, bool(row) and nbytes == row["size"], nbytes=nbytes,
                                     client=request.headers.get("X-Real-IP") or request.remote or "")
     if err in GONE:
         raise web.HTTPGone(text=GONE[err])
-    if err or not os.path.exists(row["path"]):
+    if err or not present:
         raise web.HTTPNotFound()
-    return TimedFileResponse(row["path"], row["id"], headers={
-        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row["filename"]),
-        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": "default-src 'none'"})
+    if request.method != "HEAD":
+        STORE.set_link(row["id"], opened=1)
+    link_id, started = row["id"], time.monotonic()
+
+    def refresh():
+        """در حین دریافت: لغو، ابطال، مسدودی یا لغو مجوز کانال ارسال را متوقف می‌کند."""
+        now = STORE.link(link_id)
+        if not now or now["state"] == "failed" or now["revoked"] or now["deleted"] or link_closed(now):
+            return None
+        owner = now["bot_id"] == 0 and now["user_id"] == rs.OWNER_ID
+        if now["chat_id"] and not (owner or STORE.is_granted(now["chat_id"], now["bot_id"])):
+            return None
+        return now
+
+    def sent(nbytes, ok):
+        log_speed("link_transfer", nbytes, started, ok, link=link_id)
+
+    return await stream.serve(request, row, refresh, sent)
 
 
 def link_closed(row):
@@ -306,7 +423,12 @@ def sweep():
     expired = STORE.expired_links()
     for row in expired:
         purge(row)
-    keep = {os.path.abspath(r["path"]) for r in STORE.q("SELECT path FROM links WHERE deleted = 0")}
+    keep = set()
+    for r in STORE.q("SELECT path, state FROM links WHERE deleted = 0 AND state != 'failed'"):
+        path = os.path.abspath(r["path"])
+        keep.add(path)
+        if r["state"] == "fetching":  # بین دو تلاش، فایل ناتمام هنوز لازم است
+            keep.add(stream.part(path))
     busy = [os.path.abspath(p) for p in INFLIGHT]
     orphans = 0
     for entry in os.scandir(CFG.files_dir):
