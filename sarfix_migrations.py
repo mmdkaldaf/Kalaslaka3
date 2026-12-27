@@ -209,7 +209,24 @@ ALTER TABLE links ADD COLUMN opened INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX links_path ON links (path);
 """
 
-MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12]
+# Reader خصوصی: نشست‌ها (رمزشده) در دیتابیس و اتصال هر کانال مجاز به یک Reader. فقط جدول تازه.
+# grants همچنان «مجوز فعال» است؛ مجوز غیرفعال از آن برداشته می‌شود تا کد نسخه‌ی قبل هم آن را رد کند.
+V13 = """
+CREATE TABLE IF NOT EXISTS readers (label TEXT PRIMARY KEY, enc TEXT NOT NULL, tg_id INTEGER, name TEXT,
+  added_at INTEGER);
+CREATE TABLE IF NOT EXISTS reader_flood (label TEXT PRIMARY KEY, until INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS channel_permissions (chat_id INTEGER NOT NULL, bot_id INTEGER NOT NULL, reader TEXT,
+  title TEXT, updated_by INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (chat_id, bot_id));
+INSERT OR IGNORE INTO channel_permissions (chat_id, bot_id, updated_by, updated_at)
+  SELECT chat_id, bot_id, approved_by, created_at FROM grants;
+"""
+V13_DOWN = """
+DROP TABLE IF EXISTS channel_permissions;
+DROP TABLE IF EXISTS reader_flood;
+DROP TABLE IF EXISTS readers;
+"""
+
+MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13]
 
 
 def _has_data(db):
@@ -250,3 +267,24 @@ def migrate(db, path):
             if db.in_transaction:
                 db.execute("ROLLBACK")
             raise
+
+
+def downgrade_v13(path):
+    """برگشت نسخه‌ی ۱۳ به ۱۲ (سرویس باید خاموش باشد). اجرای دوباره کاری نمی‌کند.
+    پیش از آن پشتیبان `.before-down-v13` ساخته می‌شود؛ Readerها در readers.json کنار دیتابیس می‌مانند."""
+    db = sqlite3.connect(path, isolation_level=None)
+    try:
+        if db.execute("PRAGMA user_version").fetchone()[0] != 13:
+            return False
+        verified_copy(db, f"{path}.before-down-v13")
+        db.executescript(f"BEGIN;\n{V13_DOWN}\nPRAGMA user_version = 12;\nCOMMIT;")
+        return True
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) != 3 or sys.argv[1] != "--down-v13" or not os.path.isfile(sys.argv[2]):
+        sys.exit("usage: python sarfix_migrations.py --down-v13 /data/sarfix.db")
+    print("downgraded to 12" if downgrade_v13(sys.argv[2]) else "nothing to do")

@@ -3,10 +3,11 @@
 فقط ربات مادر. مجوز هر دکمه و هر ورودی متنی دوباره در سرور بررسی می‌شود."""
 import os, json, shutil, sqlite3, tempfile, time, asyncio
 from aiohttp import ClientError, ClientSession, ClientTimeout
-from telegram import InlineKeyboardButton as Btn
+from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 from telegram.error import TelegramError
 
 import reader_setup_bot as rs
+from telethon.errors import FloodWaitError
 import sarfix_bots as b
 import sarfix_core as core
 import sarfix_texts as tx
@@ -125,14 +126,106 @@ def bot_view(actor, bot_id):
 
 
 # ---------------- کانال‌ها ----------------
+def bot_name(bot_id):
+    return "همه" if bot_id == -1 else bot_id
+
+
 def channels_view(page):
-    total = val("SELECT COUNT(*) FROM grants")
-    rows = b.STORE.q("SELECT * FROM grants ORDER BY created_at DESC LIMIT ? OFFSET ?", PAGE, page * PAGE)
-    lines = [f"{g['chat_id']} · ربات {'همه' if g['bot_id'] == -1 else g['bot_id']} · {date(g['created_at'])}"
-             for g in rows]
-    buttons = [[Btn(f"🗑 {g['chat_id']}", callback_data=f"p:chdel:{g['chat_id']}")] for g in rows]
+    rows = b.STORE.channels(PAGE, page * PAGE)
+    total = len(b.STORE.channels(100000))
+    lines = [f"{'✅' if g['active'] else '⛔'} {g['chat_id']} · ربات {bot_name(g['bot_id'])} · "
+             f"{g['reader'] or 'بدون Reader'}" + (f" · {g['title']}" if g["title"] else "") for g in rows]
+    buttons = [[Btn(f"⚙️ {g['chat_id']} · ربات {bot_name(g['bot_id'])}",
+                    callback_data=f"p:ch1:{g['chat_id']}:{g['bot_id']}")] for g in rows]
     buttons += nav("p:ch", page, total) + [[Btn("➕ افزودن کانال", callback_data="p:chadd")], HOME]
     return f"🔐 کانال‌های مجاز: {total}\n" + "\n".join(lines), buttons
+
+
+def channel_view(chat, bot_id, note=""):
+    g = b.STORE.channel(chat, bot_id)
+    if not g:
+        raise core.UserError("این کانال ثبت نشده است.")
+    text = (f"{note}🔐 کانال {chat}" + (f" «{g['title']}»" if g["title"] else "")
+            + f"\nربات: {bot_name(bot_id)}\nمجوز: {'✅ فعال' if g['active'] else '⛔ غیرفعال'}"
+            + f"\nReader: {g['reader'] or 'تعیین نشده (دانلود رد می‌شود)'}")
+    key = f"{chat}:{bot_id}"
+    buttons = [[Btn(("• " if x == g["reader"] else "") + x, callback_data=f"p:chrd:{key}:{x}")] for x in rs.load()]
+    buttons.append([Btn("⛔ غیرفعال کردن" if g["active"] else "✅ فعال کردن",
+                        callback_data=f"p:chon:{key}:{int(not g['active'])}"),
+                    Btn("🔌 آزمایش دسترسی", callback_data=f"p:chtest:{key}")])
+    buttons += [[Btn("🗑 حذف مجوز", callback_data=f"p:chdel:{chat}")], back("p:ch:0")]
+    return text, buttons
+
+
+async def check_channel(chat, bot_id):
+    """آیا Reader این کانال را می‌بیند، ادمین است و محتوا محافظت‌شده است؟"""
+    g = b.STORE.channel(chat, bot_id)
+    if not (g and g["active"] and g["reader"]):
+        return channel_view(chat, bot_id, "اول مجوز را فعال و Reader را انتخاب کن.\n\n")
+    label = g["reader"]
+    if b.STORE.reader_disabled(label) or b.STORE.flood_left(label):
+        return channel_view(chat, bot_id, f"⏳ {label} الان در دسترس نیست.\n\n")
+
+    async def look():
+        async with rs.reader(label) as c:
+            return await rs._resolve(c, {"private": True, "chat": chat})
+    try:
+        ent = await asyncio.wait_for(look(), 30)
+    except rs.NoAccess:
+        return channel_view(chat, bot_id, "❌ حساب Reader به این کانال دسترسی ندارد.\n\n")
+    except FloodWaitError as e:
+        b.STORE.set_flood(label, e.seconds)
+        return channel_view(chat, bot_id, f"⏳ تلگرام محدودیت داد ({e.seconds} ثانیه).\n\n")
+    except Exception as e:  # فقط نوع خطا
+        b.STORE.reader_failed(label, type(e).__name__)
+        return channel_view(chat, bot_id, f"❌ {type(e).__name__}\n\n")
+    b.STORE.db.execute("UPDATE channel_permissions SET title = ? WHERE chat_id = ? AND bot_id = ?",
+                       (getattr(ent, "title", None), chat, bot_id))
+    note = "✅ Reader عضو کانال است"
+    if getattr(ent, "creator", False) or getattr(ent, "admin_rights", None):
+        note += " و ادمین است؛ محتوای محافظت‌شده هم دانلود می‌شود."
+    elif getattr(ent, "noforwards", False):
+        note += " ولی ادمین نیست و کانال محافظت‌شده است؛ دانلود رد می‌شود. Reader را ادمین کن."
+    else:
+        note += ". اگر Restrict Saving Content را روشن کنی، Reader باید ادمین باشد."
+    return channel_view(chat, bot_id, note + "\n\n")
+
+
+# ---------------- افزودن Reader با Session ----------------
+async def _save_session(update, ctx, read):
+    """پیام حاوی نشست پیش از هر کاری پاک می‌شود؛ نشست هیچ‌جا نمایش داده یا ثبت نمی‌شود."""
+    uid, chat = update.effective_user.id, update.effective_chat
+    ctx.user_data.pop("ask", None)
+    if b.tenant(ctx) != 0 or uid != b.rs.OWNER_ID:
+        raise core.UserError("مجوز این کار را نداری.")
+    try:
+        try:
+            session = await read()
+        finally:
+            try:
+                await update.message.delete()
+            except TelegramError:
+                await chat.send_message("⚠️ پیام پاک نشد؛ خودت پاکش کن.")
+        label = await asyncio.wait_for(rs.add_session(session), 60)
+    except ValueError as e:
+        ctx.user_data["ask"] = ("p_reader",)
+        raise core.UserError(f"{e} دوباره بفرست.")
+    except Exception as e:  # متن خطای کتابخانه نمایش داده نمی‌شود
+        raise core.UserError(f"اتصال ناموفق بود ({type(e).__name__}).")
+    b.STORE.audit(uid, "reader_added", label)
+    text, buttons = dl.readers_view(f"✅ {label} اضافه و وصل شد.\n\n")
+    await chat.send_message(text, reply_markup=Markup(buttons))
+
+
+async def on_session_file(update, ctx):
+    document = update.message.document
+
+    async def read():
+        if not document or (document.file_size or 0) > 2 * 1024 ** 2:
+            raise ValueError("فایل .session (حداکثر ۲ مگابایت) را بفرست.")
+        data = bytes(await (await document.get_file()).download_as_bytearray())
+        return rs.session_from_file(data)
+    await _save_session(update, ctx, read)
 
 
 # ---------------- گزارش‌ها ----------------
@@ -510,7 +603,8 @@ def sub_row(sub_id):
 # مجوز لازم هر دکمه؛ مقدار تاپل یعنی «یکی از این‌ها»
 NEEDS = {"dash": "reports.view", "bots": ("bots.view", "bots.manage"), "bot": ("bots.view", "bots.manage"),
          "ban": "bots.manage", "bany": "bots.manage",
-         "ch": "channels.manage", "chadd": "channels.manage", "chdel": "channels.manage", "chdely": "channels.manage",
+         "ch": "channels.manage", "chadd": "channels.manage", "ch1": "channels.manage", "chon": "channels.manage",
+         "chrd": "channels.manage", "chtest": "channels.manage", "chdel": "channels.manage", "chdely": "channels.manage",
          "reps": ("reports.view", "finance.view"), "rep": ("reports.view", "finance.view"),
          "ex": "finance.view", "exadd": "finance.approve", "exdel": "finance.approve", "exdely": "finance.approve",
          "res": "reports.view", "slog": "settings.manage", "notex": "users.note",
@@ -518,7 +612,7 @@ NEEDS = {"dash": "reports.view", "bots": ("bots.view", "bots.manage"), "bot": ("
          "bk": "system.backup", "bky": "system.backup", "find": "users.view", "job": "downloads.manage", "ud": "users.view",
          "act": "users.view", "note": "users.note", "msg": "broadcast.send",
          "q": "plans.manage", "cpl": "plans.manage", "cp": "plans.manage", "cpy": "plans.manage"}
-OWNER_ONLY = {"sec", "secint", "secrt", "secerr", "dep", "depurl"}
+OWNER_ONLY = {"sec", "secint", "secrt", "secerr", "dep", "depurl", "rdadd"}
 
 
 @b.need()
@@ -554,15 +648,32 @@ async def on_panel(update, ctx):
             view = bot_view(actor, bot_id)
         elif action == "ch":
             view = channels_view(max(0, int(args[0])))
+        elif action == "ch1":
+            view = channel_view(int(args[0]), int(args[1]))
+        elif action == "chon":
+            b.STORE.set_channel_active(int(args[0]), int(args[1]), args[2] == "1", actor)
+            view = channel_view(int(args[0]), int(args[1]))
+        elif action == "chrd":
+            if args[2] not in rs.load():
+                raise core.UserError("Reader پیدا نشد.")
+            b.STORE.bind_channel(int(args[0]), int(args[1]), args[2], actor)
+            view = channel_view(int(args[0]), int(args[1]))
+        elif action == "chtest":
+            await q.answer("در حال بررسی...")
+            view = await check_channel(int(args[0]), int(args[1]))
+        elif action == "rdadd":
+            return await ask(update, ctx, ("p_reader",), "Session String تلتون (Telethon) حساب Reader را بفرست، "
+                             "یا فایل .session آن را.\n⚠️ این رشته یعنی دسترسی کامل به حساب؛ پیام بلافاصله پاک "
+                             "و رشته رمزشده ذخیره می‌شود.", "adm:rd")
         elif action == "chadd":
             return await ask(update, ctx, ("p_ch",), "لینک یا شناسه‌ی کانال و در صورت نیاز شماره‌ی ربات را بفرست.\n"
                              "مثال: https://t.me/c/123456/7 1\n"
                              "فقط کانالی که صاحبش اجازه‌ی استفاده‌ی مشترک داده.", "p:ch:0")
         elif action == "chdel":
-            view = (f"مجوز کانال {int(args[0])} برداشته شود؟ لینک‌های دیگران باطل می‌شوند.",
+            view = (f"مجوز کانال {int(args[0])} برداشته شود؟ همه‌ی لینک‌های آن باطل می‌شوند.",
                     [[Btn("بله، برداشته شود", callback_data=f"p:chdely:{args[0]}")], back("p:ch:0")])
         elif action == "chdely":
-            b.STORE.ungrant(int(args[0]), actor, keep_user=b.rs.OWNER_ID)
+            b.STORE.ungrant(int(args[0]), actor)
             view = channels_view(0)
         elif action == "reps":
             view = reports_menu(actor)
@@ -667,6 +778,10 @@ async def on_input(update, ctx, state):
     """از on_link صدا زده می‌شود. خطا = همان سؤال باز می‌ماند."""
     kind, text = state[0], update.message.text.strip()
     uid = update.effective_user.id
+    if kind == "p_reader":
+        async def read():
+            return text
+        return await _save_session(update, ctx, read)
     if b.tenant(ctx) != 0 or not b.can(uid, INPUT_NEEDS[kind]):
         raise core.UserError("مجوز این کار را نداری.")
     try:
@@ -679,8 +794,12 @@ async def on_input(update, ctx, state):
                 raise core.UserError("لینک خصوصی یا شناسه‌ی عددی کانال را بفرست.")
             if bot_id not in (-1, 0) and not b.STORE.bot(bot_id):
                 raise core.UserError("ربات پیدا نشد.")
-            b.STORE.grant(chat, bot_id, uid)
-            view = channels_view(0)
+            readers = list(rs.load())
+            reader = parts[2] if len(parts) > 2 else readers[0] if len(readers) == 1 else None
+            if reader and reader not in readers:
+                raise core.UserError("Reader پیدا نشد.")
+            b.STORE.grant(chat, bot_id, uid, reader)
+            view = channel_view(chat, bot_id, "✅ ثبت شد.\n\n")
         elif kind == "p_ex":
             amount, _, title = text.partition(" ")
             b.STORE.add_expense(title, number(amount), uid)

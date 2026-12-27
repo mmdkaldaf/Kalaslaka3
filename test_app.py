@@ -53,6 +53,7 @@ def reset():
     """هر تست از صفر: فایل‌ها و لینک‌های تست قبلی دوباره استفاده نشوند."""
     a.STORE.db.execute("DELETE FROM quota")
     a.STORE.db.execute("DELETE FROM links")
+    a.STORE.grant("x", -1, 1)  # «کانال خصوصی» ساختگی تست‌های سرور فایل
     for entry in os.scandir(a.CFG.files_dir):
         os.remove(entry.path)
 
@@ -129,6 +130,7 @@ class E2E(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.get({"url": "/d/bad.token"}))[0], 404)
 
     async def test_refusals(self):
+        a.STORE.ungrant("x", 1)
         for kw in (dict(ent=NS(noforwards=False)), dict(ent=NS(broadcast=True, noforwards=True)),
                    dict(reader=Reader(noforwards=True)), dict(uid=2, private=True)):
             with self.assertRaises(a.UserError):
@@ -177,6 +179,8 @@ class PrivateChannel(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         reset()
+        a.READER_INTERVAL = 0
+        a.STORE.grant(5675326155, -1, 1, "reader1")
 
     async def fetch(self, readers, uid=1):
         self.opened = []
@@ -194,8 +198,10 @@ class PrivateChannel(unittest.IsolatedAsyncioTestCase):
     async def test_member_gets_file_with_two_download_limit_and_quota(self):
         other = Member(channel(1))
         member = Member(channel(5675326155))
-        for _ in range(2):  # هر نوبت چرخشی باید Reader عضو را پیدا کند
+        a.STORE.grant(5675326155, -1, 1, "reader2")
+        for _ in range(2):  # فقط Reader تعیین‌شده‌ی همین کانال
             res = await self.fetch({"reader1": other, "reader2": member})
+            self.assertEqual(self.opened, ["reader2"])
             self.assertEqual((res["max"], res["ttl"], res["size"]), (2, a.CFG.private_ttl, len(DATA)))
         self.assertEqual(self.used(), len(DATA))  # همان لینک زنده: سهمیه دوباره کم نمی‌شود
 
@@ -223,6 +229,7 @@ class PrivateChannel(unittest.IsolatedAsyncioTestCase):
             await rs._resolve(C(), core.parse_link("https://t.me/name/1"))
 
     async def test_other_users_never_reach_reader(self):
+        a.STORE.ungrant(5675326155, 1)
         with self.assertRaises(a.UserError):
             await self.fetch({"reader1": Member(channel(5675326155))}, uid=2)
         self.assertEqual(self.opened, [])
