@@ -71,22 +71,36 @@ def home_buttons(uid):
     return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
 
 
+def volume_line():
+    disk = shutil.disk_usage(b.CFG.data)  # همان Volume دیتابیس، فایل‌ها و پشتیبان‌ها
+    used = disk.total - disk.free
+    return (f"فضای پرشده‌ی Volume: {core.human_bytes(used)} از {core.human_bytes(disk.total)} "
+            f"({round(used * 100 / disk.total) if disk.total else 0}٪)")
+
+
 def dashboard(actor):
     today, week, month = since_of(1), since_of(7), since_of(30)
+    active = "SELECT COUNT(DISTINCT user_id) FROM users WHERE last_seen >= ?"
+    total = b.STORE.one("SELECT COUNT(*) c, COALESCE(SUM(bytes), 0) s FROM jobs WHERE status = 'done'")
     lines = ["📊 داشبورد",
              f"کاربران: {val('SELECT COUNT(DISTINCT user_id) FROM users')} · تازه امروز: "
              f"{val('SELECT COUNT(*) FROM users WHERE created_at >= ?', today)} · فعال ۷ روز: "
-             f"{val('SELECT COUNT(DISTINCT user_id) FROM users WHERE last_seen >= ?', week)}",
+             f"{val(active, week)}",
+             f"فعال امروز: {val(active, today)} · فعال ۳۰ روز: {val(active, month)}",
              f"ربات‌ها: {val('SELECT COUNT(*) FROM bots WHERE active = 1 AND banned = 0')} فعال از "
              f"{val('SELECT COUNT(*) FROM bots WHERE deleted = 0')}",
              f"اشتراک فعال: {val('SELECT COUNT(*) FROM subscriptions WHERE status = ? AND expires_at > ?', 'active', int(time.time()))}",
              f"دانلود امروز: {val('SELECT COUNT(*) FROM jobs WHERE status = ? AND created_at >= ?', 'done', today)} موفق · "
              f"{val('SELECT COUNT(*) FROM jobs WHERE status IN (?, ?) AND created_at >= ?', 'failed', 'interrupted', today)} ناموفق",
+             f"دانلود ۳۰ روز: {val('SELECT COUNT(*) FROM jobs WHERE status = ? AND created_at >= ?', 'done', month)} · "
+             f"کل: {total['c']} ({core.human_bytes(total['s'])})",
+             volume_line(),
              f"در صف و در حال دانلود: {b.STORE.active_jobs()} · فضای آزاد: "
              f"{core.human_bytes(shutil.disk_usage(b.CFG.files_dir).free)}"]
     if b.can(actor, "finance.view"):
         lines.append(f"فروش امروز: {b.money(b.STORE.sales_between(today, 2 ** 40)[1])} · ۳۰ روز: "
-                     f"{b.money(b.STORE.sales_between(month, 2 ** 40)[1])}")
+                     f"{b.money(b.STORE.sales_between(month, 2 ** 40)[1])} · کل: "
+                     f"{b.money(b.STORE.sales_between(0, 2 ** 40)[1])}")
         lines.append(f"در انتظار: {val('SELECT COUNT(*) FROM topups WHERE status = ?', 'pending')} واریز · "
                      f"{val('SELECT COUNT(*) FROM withdrawals WHERE status = ?', 'pending')} برداشت")
     if b.can(actor, "tickets.manage"):

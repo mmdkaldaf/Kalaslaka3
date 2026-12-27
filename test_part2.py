@@ -505,6 +505,21 @@ for _name in [n for n in dir(tp.BotFlow) if n.startswith("test_")]:
     setattr(AntiSpam, _name, None)
 
 
+class Stats(tp.BotFlow):
+    async def test_dashboard_numbers(self):
+        await self.say(self.mother, 5, "/start")
+        self.s.db.execute("INSERT INTO jobs (bot_id, user_id, day, status, bytes, created_at) "
+                          "VALUES (0, 5, 'd', 'done', 2048, 1)")  # قدیمی: فقط در «کل»
+        text, _ = await self.press(self.mother, 1, "p:dash")
+        for part in ("کاربران: 2", "فعال امروز: 2 · فعال ۳۰ روز: 2", "دانلود ۳۰ روز: 0 · کل: 1",
+                     "فضای پرشده‌ی Volume", "کل: 0 "):
+            self.assertIn(part, text)
+
+
+for _name in [n for n in dir(tp.BotFlow) if n.startswith("test_")]:
+    setattr(Stats, _name, None)
+
+
 class Backup(tp.BotFlow):
     def documents(self):
         return [p for _, n, p in tp.FakeTelegram.calls if n == "sendDocument"]
