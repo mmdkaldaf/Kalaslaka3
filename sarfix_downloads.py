@@ -101,7 +101,7 @@ def error_text(e):
     if isinstance(e, (UsernameNotOccupiedError, UsernameInvalidError)):
         return "کانال پیدا نشد (اسم کانال اشتباه است)."
     if isinstance(e, (rs.NoAccess, ChannelPrivateError)):
-        return "حساب Reader به این کانال دسترسی ندارد (عضو نیست، خارج یا حذف شده است)."
+        return "Reader به این کانال دسترسی ندارد (عضو نیست، خارج یا حذف شده است)."
     if isinstance(e, (TimeoutError, asyncio.TimeoutError)):
         return "دریافت فایل بیش از مهلت طول کشید."
     if isinstance(e, (ConnectionError, ServerError, FileReferenceExpiredError)):
@@ -399,7 +399,8 @@ async def on_download(update, ctx):
     if not row:
         return await q.answer(tx.t("dl.no_link")[:200], show_alert=True)
     if action == "link":
-        if job["private"] and not b.STORE.is_granted(int(job["chat"]), bot_id):
+        if job["private"] and not (bot_id == 0 and uid == rs.OWNER_ID) \
+                and not b.STORE.is_granted(int(job["chat"]), bot_id):
             return await q.answer(tx.t("dl.revoked")[:200], show_alert=True)
         text = ready_text(row, new_link(row["id"])) + "\n\n" + tx.t("dl.old_link")
         return await show(update, text, [[Btn(tx.t("btn.back"), callback_data=f"dl:j:{job['id']}")]])
@@ -458,18 +459,17 @@ def disk_view(note=""):
                   [Btn("↩️ دانلودها", callback_data="adm:dl:active:0")]]
 
 
+def env_readers():
+    return {p.split("=", 1)[0].strip() for p in os.environ.get("READER_BLOBS", "").split(",") if "=" in p}
+
+
 def readers_view(note=""):
     stamp = lambda t: time.strftime("%m-%d %H:%M", time.gmtime(t)) if t else "—"
     lines, buttons = [note + "🧩 Readerها (زمان‌ها UTC)"], []
-    for label, data in rs.load().items():
+    for label in rs.load():
         row = b.STORE.reader_state(label)
         off = bool(row and row["disabled"])
         line = f"{'⛔' if off else '✅'} {label}: {'غیرفعال' if off else 'فعال'}"
-        if data.get("id"):
-            line += f" · {data.get('name') or ''} (id {data['id']})"
-        line += f" · کانال‌ها: {sum(c['reader'] == label for c in b.STORE.channels())}"
-        if b.STORE.flood_left(label):
-            line += f"\nمحدودیت تلگرام تا {b.STORE.flood_left(label)} ثانیه دیگر"
         if row:
             line += f"\nآخرین استفاده {stamp(row['last_used'])} · آخرین موفقیت {stamp(row['last_ok'])}"
             if row["last_error"]:
@@ -480,8 +480,8 @@ def readers_view(note=""):
                         Btn("🗑 حذف", callback_data=f"adm:rdd:{label}")])
     if not buttons:
         lines.append("Readerی ثبت نشده.")
-    lines.append("ورود با شماره: /addreader")
-    return "\n".join(lines), buttons + [[Btn("➕ افزودن با Session", callback_data="p:rdadd")], BACK]
+    lines.append("افزودن: /addreader")
+    return "\n".join(lines), buttons + [BACK]
 
 
 ADMIN_ACTIONS = {"dl", "dj", "dc", "dr", "disk", "clean", "rd", "rdc", "rdt", "rdd", "rddok"}
@@ -522,8 +522,6 @@ async def admin_action(actor, action, args):
             async def check():
                 async with rs.reader(label) as c:
                     await c.get_me()
-            if store.flood_left(label):
-                return readers_view(f"⏳ {label} محدودیت تلگرام دارد؛ بعداً آزمایش کن.\n\n")
             await asyncio.wait_for(check(), 30)
         except Exception as e:  # فقط نوع خطا
             store.reader_failed(label, type(e).__name__)
@@ -534,7 +532,7 @@ async def admin_action(actor, action, args):
         store.set_reader_disabled(label, args[1] == "1")
         store.audit(actor, "reader_disabled", f"{label}={args[1]}")
         return readers_view()
-    if label in rs.env_readers():
+    if label in env_readers():
         return readers_view(f"{label} در تنظیمات سرویس (Railway) تعریف شده؛ از همان‌جا حذفش کن یا غیرفعالش کن.\n\n")
     if action == "rdd":
         return (f"{label} و نشست ذخیره‌شده‌اش حذف شود؟ برگشت ندارد (باید دوباره /addreader بزنی).",

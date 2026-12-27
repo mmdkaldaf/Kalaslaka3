@@ -418,9 +418,6 @@ async def on_media(update, ctx):
     if ask and ask[0].startswith(("t_", "bc_")):
         ctx.user_data.pop("ask")
         return await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
-    if ask and ask[0] == "p_reader":
-        import sarfix_panel as panel
-        return await panel.on_session_file(update, ctx)
     if update.message.has_protected_content:
         raise UserError(app_core.REASON_TEXT["protected"])
     if ask and ask[0] == "receipt":
@@ -629,29 +626,23 @@ def chat_id_of(text):
 async def approve_cmd(update, ctx):
     chat = chat_id_of(ctx.args[0])
     bot_id = int(ctx.args[1]) if len(ctx.args) > 1 else -1
-    readers = list(rs.load())
-    reader = ctx.args[2] if len(ctx.args) > 2 else readers[0] if len(readers) == 1 else None
-    if reader and reader not in readers:
-        raise UserError("Reader پیدا نشد.")
-    STORE.grant(chat, bot_id, update.effective_user.id, reader)
+    STORE.grant(chat, bot_id, update.effective_user.id)
     await update.message.reply_text(
         f"✅ کانال {chat} برای {'همه‌ی ربات‌ها' if bot_id == -1 else f'ربات {bot_id}'} تأیید شد.\n"
-        + ("" if STORE.reader_for(chat, bot_id) else "⚠️ Reader تعیین نشده؛ از /admin ← کانال‌های مجاز انتخابش کن.\n")
-        +
         "فقط کانالی را تأیید کن که صاحب یا مدیرش اجازه‌ی استفاده‌ی مشترک داده است.")
 
 
 @need("channels.manage")
 async def unapprove_cmd(update, ctx):
-    STORE.ungrant(chat_id_of(ctx.args[0]), update.effective_user.id)
-    await update.message.reply_text("✅ مجوز برداشته و لینک‌های آن کانال باطل شد.")
+    STORE.ungrant(chat_id_of(ctx.args[0]), update.effective_user.id, keep_user=rs.OWNER_ID)
+    await update.message.reply_text("✅ مجوز برداشته و لینک‌های دیگران باطل شد.")
 
 
 @need("channels.manage")
 async def grants_cmd(update, ctx):
     await update.message.reply_text("\n".join(
-        f"{g['chat_id']} (ربات {'همه' if g['bot_id'] == -1 else g['bot_id']}) · {g['reader'] or 'بدون Reader'}"
-        f"{'' if g['active'] else ' · غیرفعال'}" for g in STORE.channels()) or "کانال تأییدشده‌ای نیست.")
+        f"{g['chat_id']} (ربات {'همه' if g['bot_id'] == -1 else g['bot_id']})"
+        for g in STORE.q("SELECT * FROM grants")) or "کانال تأییدشده‌ای نیست.")
 
 
 @need("bots.view")

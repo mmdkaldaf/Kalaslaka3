@@ -353,90 +353,16 @@ class Platform(core.Store):
         }
 
     # ---------- کانال‌های تأییدشده ----------
-    def grant(self, chat_id, bot_id, approved_by, reader=None):
-        """ثبت یا فعال‌کردن مجوز. reader=None اتصال قبلی را نگه می‌دارد."""
-        now = int(time.time())
-        with self.tx():
-            self.db.execute("INSERT OR REPLACE INTO grants VALUES (?,?,?,?)", (chat_id, bot_id, approved_by, now))
-            self._permission(chat_id, bot_id, approved_by)
-            if reader:
-                self.db.execute("UPDATE channel_permissions SET reader = ? WHERE chat_id = ? AND bot_id = ?",
-                                (reader, chat_id, bot_id))
-        self.audit(approved_by, "grant", f"{chat_id} bot={bot_id}" + (f" reader={reader}" if reader else ""))
+    def grant(self, chat_id, bot_id, approved_by):
+        self.db.execute("INSERT OR REPLACE INTO grants VALUES (?,?,?,?)",
+                        (chat_id, bot_id, approved_by, int(time.time())))
+        self.audit(approved_by, "grant", f"{chat_id} bot={bot_id}")
 
-    def _permission(self, chat_id, bot_id, actor):
-        self.db.execute("INSERT OR IGNORE INTO channel_permissions (chat_id, bot_id, updated_by, updated_at) "
-                        "VALUES (?,?,?,?)", (chat_id, bot_id, actor, int(time.time())))
-
-    def ungrant(self, chat_id, actor):
-        """مجوز کانال را حذف می‌کند و همه‌ی لینک‌های صادرشده از آن را باطل می‌کند."""
-        with self.tx():
-            self.db.execute("DELETE FROM grants WHERE chat_id = ?", (chat_id,))
-            self.db.execute("DELETE FROM channel_permissions WHERE chat_id = ?", (chat_id,))
-            self.db.execute("UPDATE links SET revoked = 1 WHERE chat_id = ?", (chat_id,))
+    def ungrant(self, chat_id, actor, keep_user=None):
+        """مجوز را برمی‌دارد و لینک‌های صادرشده از آن کانال را (جز لینک‌های keep_user، پیش‌فرض: خود actor) باطل می‌کند."""
+        self.db.execute("DELETE FROM grants WHERE chat_id = ?", (chat_id,))
+        self.db.execute("UPDATE links SET revoked = 1 WHERE chat_id = ? AND user_id != ?", (chat_id, keep_user or actor))
         self.audit(actor, "ungrant", chat_id)
-
-    def set_channel_active(self, chat_id, bot_id, active, actor):
-        if not self.channel(chat_id, bot_id):
-            raise UserError("این کانال ثبت نشده است.")
-        if active:
-            return self.grant(chat_id, bot_id, actor)
-        with self.tx():
-            self._permission(chat_id, bot_id, actor)
-            self.db.execute("DELETE FROM grants WHERE chat_id = ? AND bot_id = ?", (chat_id, bot_id))
-            for row in self.q("SELECT id, bot_id FROM links WHERE chat_id = ? AND revoked = 0", chat_id):
-                if not self.is_granted(chat_id, row["bot_id"]):
-                    self.db.execute("UPDATE links SET revoked = 1 WHERE id = ?", (row["id"],))
-        self.audit(actor, "channel_off", f"{chat_id} bot={bot_id}")
-
-    def bind_channel(self, chat_id, bot_id, reader, actor):
-        if not self.channel(chat_id, bot_id):
-            raise UserError("این کانال ثبت نشده است.")
-        self._permission(chat_id, bot_id, actor)
-        self.db.execute("UPDATE channel_permissions SET reader = ?, updated_by = ?, updated_at = ? "
-                        "WHERE chat_id = ? AND bot_id = ?", (reader, actor, int(time.time()), chat_id, bot_id))
-        self.audit(actor, "channel_reader", f"{chat_id} bot={bot_id} reader={reader}")
-
-    CHANNELS = ("SELECT k.chat_id, k.bot_id, p.reader, p.title, g.chat_id IS NOT NULL AS active FROM "
-                "(SELECT chat_id, bot_id FROM grants UNION SELECT chat_id, bot_id FROM channel_permissions) k "
-                "LEFT JOIN grants g USING (chat_id, bot_id) LEFT JOIN channel_permissions p USING (chat_id, bot_id)")
-
-    def channels(self, limit=1000, offset=0):
-        return self.q(f"{self.CHANNELS} ORDER BY k.chat_id, k.bot_id LIMIT ? OFFSET ?", limit, offset)
-
-    def channel(self, chat_id, bot_id):
-        return self.one(f"{self.CHANNELS} WHERE k.chat_id = ? AND k.bot_id = ?", chat_id, bot_id)
-
-    def reader_for(self, chat_id, bot_id):
-        """Reader تعیین‌شده برای مجوز فعالِ این کانال در این ربات (مجوز اختصاصی مقدم بر «همه»)."""
-        row = self.one("SELECT p.reader FROM grants g LEFT JOIN channel_permissions p USING (chat_id, bot_id) "
-                       "WHERE g.chat_id = ? AND g.bot_id IN (?, ?) ORDER BY g.bot_id DESC LIMIT 1",
-                       chat_id, bot_id, ALL_BOTS)
-        return row["reader"] if row else None
-
-    def any_grant(self, chat_id):
-        return bool(self.one("SELECT 1 FROM grants WHERE chat_id = ?", chat_id))
-
-    # ---------- نشست Readerها (فقط متن رمزشده) ----------
-    def stored_readers(self):
-        return {r["label"]: {"enc": r["enc"], "id": r["tg_id"], "name": r["name"], "added": r["added_at"]}
-                for r in self.q("SELECT * FROM readers ORDER BY added_at, label")}
-
-    def save_readers(self, readers):
-        with self.tx():
-            self.db.execute("DELETE FROM readers")
-            self.db.executemany("INSERT INTO readers VALUES (?,?,?,?,?)",
-                                [(k, v["enc"], v.get("id"), v.get("name"), v.get("added")) for k, v in readers.items()])
-
-    def bind_unassigned(self, reader):
-        self.db.execute("UPDATE channel_permissions SET reader = ? WHERE reader IS NULL", (reader,))
-
-    def set_flood(self, label, seconds):
-        self.db.execute("INSERT OR REPLACE INTO reader_flood VALUES (?, ?)", (label, int(time.time() + seconds) + 1))
-
-    def flood_left(self, label):
-        row = self.one("SELECT until FROM reader_flood WHERE label = ?", label)
-        return max(int(row["until"] - time.time()), 0) if row else 0
 
     def is_granted(self, chat_id, bot_id):
         return bool(self.one("SELECT 1 FROM grants WHERE chat_id = ? AND bot_id IN (?, ?)", chat_id, bot_id, ALL_BOTS))
@@ -1102,9 +1028,6 @@ class Platform(core.Store):
 
     def forget_reader(self, label):
         self.db.execute("DELETE FROM reader_state WHERE label = ?", (label,))
-        self.db.execute("DELETE FROM reader_flood WHERE label = ?", (label,))
-        # برچسب دوباره استفاده می‌شود؛ Reader تازه نباید کانال‌های قبلی را به ارث ببرد
-        self.db.execute("UPDATE channel_permissions SET reader = NULL WHERE reader = ?", (label,))
 
     def history(self, bot_id, user_id, limit=10):
         return self.q("SELECT * FROM jobs WHERE bot_id = ? AND user_id = ? ORDER BY id DESC LIMIT ?",
