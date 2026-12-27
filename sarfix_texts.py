@@ -31,7 +31,7 @@ VARS = {
 GROUPS = {"start": "👋 خوش‌آمد و راهنما", "menu": "🔘 دکمه‌های منوی اصلی", "btn": "🔘 دکمه‌های صفحه‌ها",
           "dl": "📥 دانلود", "wallet": "👛 کیف پول و خرید", "account": "👤 حساب و تنظیمات",
           "invite": "🎁 دعوت و نمایندگی", "support": "🆘 پشتیبانی", "bots": "🤖 ربات‌های کاربر",
-          "notice": "🔔 اعلان‌ها", "home": "🏠 منوی اصلی", "tut": "📚 آموزش", "err": "⚠️ پیام‌های خطا"}
+          "notice": "🔔 اعلان‌ها", "home": "🏠 منوی اصلی", "tut": "📚 آموزش", "search": "🔎 جستجو", "err": "⚠️ پیام‌های خطا"}
 TEXTS = {}
 
 
@@ -55,7 +55,7 @@ add("start", "help", "راهنما (/help)",
 for _key, _label in (("download", "⬇️ دانلود"), ("sub", "📦 اشتراک من"), ("wallet", "💰 کیف پول"),
                      ("invite", "🎁 دعوت دوستان"), ("agency", "🤝 نمایندگی"), ("history", "🕘 تاریخچه"),
                      ("account", "👤 حساب من"), ("prefs", "🔧 تنظیمات"), ("help", "📖 راهنما"),
-                     ("support", "🆘 پشتیبانی"), ("tutorial", "📚 آموزش"), ("newbot", "🤖 ساخت ربات من"), ("mybots", "🤖 ربات‌های من"), ("manage", "⚙️ مدیریت ربات")):
+                     ("support", "🆘 پشتیبانی"), ("tutorial", "📚 آموزش"), ("search", "🔎 جستجو"), ("newbot", "🤖 ساخت ربات من"), ("mybots", "🤖 ربات‌های من"), ("manage", "⚙️ مدیریت ربات")):
     add("menu", _key, _label, _label)
 
 # دکمه‌های صفحه‌ها
@@ -110,6 +110,11 @@ add("dl", "empty", "تاریخچه‌ی خالی", "هنوز دانلودی ند
 add("dl", "list", "عنوان تاریخچه", "📂 دانلودهای من: {count}")
 add("dl", "confirm_delete", "تأیید حذف لینک", "لینک و فایل «{filename}» حذف شود؟ مصرف سهمیه برنمی‌گردد.")
 add("dl", "reported", "پس از گزارش محتوا", "گزارشت ثبت شد؛ بررسی می‌شود.")
+
+add("search", "ask", "پرسیدن عبارت جستجو",
+    "دنبال چه هستی؟ بنویس؛ فارسی یا فینگلیش، مثلاً «شارژ» یا «kife pool».")
+add("search", "results", "بالای نتیجه‌ها", "نزدیک‌ترین‌ها:")
+add("search", "nothing", "وقتی چیزی پیدا نشود", "چیزی پیدا نشد؛ با کلمه‌ی دیگری بنویس.")
 
 # کیف پول و خرید
 add("wallet", "home", "صفحه‌ی کیف پول", "👛 موجودی: {balance}\nدرآمد قابل برداشت: {earnings}\n{extra}")
@@ -533,7 +538,7 @@ def problem(key, value):
 MENUS = {
     "main": ("منوی اصلی ربات", [["menu.download", "menu.sub"], ["menu.wallet", "menu.invite"],
                                 ["menu.agency", "menu.history"], ["menu.account", "menu.prefs"],
-                                ["menu.help", "menu.support"], ["menu.tutorial"], ["menu.newbot", "menu.mybots", "menu.manage"]]),
+                                ["menu.help", "menu.support"], ["menu.tutorial", "menu.search"], ["menu.newbot", "menu.mybots", "menu.manage"]]),
     "wallet": ("کیف پول", [["btn.topup"], ["btn.tx", "btn.pays"], ["btn.subs", "btn.plans"],
                            ["btn.withdraw", "btn.gift"]]),
     "account": ("حساب من", [["btn.phone"], ["btn.pays"], ["btn.prefs"], ["btn.plans"]]),

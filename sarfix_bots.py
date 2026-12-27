@@ -390,6 +390,11 @@ async def on_link(update, ctx):
         import sarfix_broadcast as broadcast
         import sarfix_support as support
         return await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
+    if ask and ask[0] == "search" and not info:
+        import sarfix_search as search
+        return await search.on_input(update, ctx, ask)
+    if ask and ask[0] == "search":  # لینک وسط جستجو همان دانلود است
+        ask = None
     if ask and ask[0].startswith("bot_"):  # توکن، اسم، خوش‌آمد و قیمت ربات
         import sarfix_mybots as mine
         return await mine.on_input(update, ctx, ask)
@@ -801,6 +806,7 @@ def add_handlers(application, bot_id):
     import sarfix_editor as editor
     import sarfix_tutorial as tutorial
     import sarfix_mybots as mine
+    import sarfix_search as search
     application.bot_data["tenant"] = bot_id
     priv = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
     if bot_id == 0:
@@ -813,7 +819,7 @@ def add_handlers(application, bot_id):
         "botname": botname_cmd, "support": support.support_cmd, "account": users.account_cmd, "prefs": users.prefs_cmd}
     buttons = {"download": download_hint, "sub": quota_cmd, "wallet": finance.wallet_cmd, "invite": growth.invite_cmd,
                "agency": growth.agency_cmd, "history": downloads.history_cmd, "help": help_cmd,
-               "support": support.support_cmd, "tutorial": tutorial.tutorial_cmd, "manage": mine.manage, "account": users.account_cmd, "prefs": users.prefs_cmd}
+               "support": support.support_cmd, "tutorial": tutorial.tutorial_cmd, "search": search.search_cmd, "manage": mine.manage, "account": users.account_cmd, "prefs": users.prefs_cmd}
     if bot_id == 0:
         commands.update({
             "newbot": newbot, "bots": mine.mybots, "admin": admin_cmd, "plans_admin": plans_admin, "addplan": addplan,

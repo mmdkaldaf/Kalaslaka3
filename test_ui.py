@@ -228,5 +228,42 @@ class Guide(UiFlow):
         self.assertIn("Copy Link", reply)
 
 
+class Search(base.BotFlow):
+    def found(self, uid, query, bot_id=0):
+        import sarfix_search as search
+        return [data for _, data in search.search(bot_id, uid, query)]
+
+    async def test_persian_typo_and_finglish(self):
+        await self.say(self.mother, 5, "/start")
+        for query in ("کیف پول", "کيف بول", "kife pool", "kif pul"):
+            self.assertEqual(self.found(5, query)[0], "m:wallet", query)
+        for query, data in (("poshtibani", "m:support"), ("tarikhche", "m:history"), ("دعوت", "m:invite")):
+            self.assertEqual(self.found(5, query)[0], data, query)
+        self.assertEqual(self.found(5, "qwerty"), [])
+
+    async def test_only_allowed_entries(self):
+        await self.say(self.mother, 5, "/start")
+        self.s.set_role(50, "support", 1)
+        for query in ("backup", "داشبورد", "karbaran", "resid", "شماره کارت"):
+            self.assertFalse([d for d in self.found(5, query) if d.startswith(("p:", "adm:", "fin:"))], query)
+        self.assertEqual(self.found(1, "backup"), ["p:bk"])
+        self.assertIn("adm:users:all:0", self.found(50, "karbaran"))
+        self.assertNotIn("p:bk", self.found(50, "backup"))
+        self.assertNotIn("p:st:card_number", self.found(50, "شماره کارت"))
+
+    async def test_button_flow(self):
+        await self.say(self.mother, 5, "/start")
+        self.assertIn("دنبال چه هستی", await self.say(self.mother, 5, "🔎 جستجو"))
+        base.FakeTelegram.calls.clear()
+        await self.say(self.mother, 5, "kife pool")
+        data = base.callbacks(base.FakeTelegram.calls[-1][2])
+        self.assertEqual(data[0], "m:wallet")
+        self.assertIn("موجودی", (await self.press(self.mother, 5, "m:wallet"))[0])
+
+
+for _name in [n for n in dir(base.BotFlow) if n.startswith("test_")]:
+    setattr(Search, _name, None)
+
+
 if __name__ == "__main__":
     unittest.main()
