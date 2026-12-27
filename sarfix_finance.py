@@ -3,7 +3,7 @@
 قواعد پول در sarfix_platform است. داده‌ی Callback قابل اعتماد نیست: مالکیت و مجوز هر بار بررسی می‌شود.
 ورودی متنی (مبلغ و …) در ctx.user_data["ask"] نگه داشته می‌شود و با Restart از بین می‌رود."""
 import logging, re, secrets, time
-from telegram import InlineKeyboardButton as Btn
+from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 from telegram.error import TelegramError
 
 import sarfix_bots as b
@@ -250,19 +250,75 @@ async def announce_receipt(topup_id):
         return log.error("receipt #%s not sent: mother bot is not running", topup_id)
     for admin in b.staff_with("finance.approve"):
         try:
-            await deliver_receipt(application.bot, admin, r)
+            await deliver_receipt(application.bot, admin, r, reply_markup=decision_buttons(topup_id))
         except (TelegramError, core.UserError) as e:
             code = b.record_error(e, "ارسال رسید به مدیر")
             log.error("receipt #%s not delivered to %s (%s): %s: %s", topup_id, admin, code, type(e).__name__, e)
             await b.notify(0, admin, f"⚠️ رسید #{topup_id} ارسال نشد (کد {code}).\n{receipt_caption(r)}\n"
-                                     "پنل ← 💳 مالی ← 📥 واریزها")
+                                     "پنل ← 💳 مالی ← 📥 واریزها", reply_markup=decision_buttons(topup_id))
+
+
+def decision_buttons(tid):
+    return Markup([[Btn("✅ تأیید", callback_data=f"rc:ok:{tid}"), Btn("❌ رد", callback_data=f"rc:no:{tid}")]])
+
+
+def reject_buttons(tid):
+    return Markup([[Btn("رد بدون دلیل", callback_data=f"rc:nr:{tid}"),
+                    Btn("✏️ رد با دلیل", callback_data=f"rc:why:{tid}")],
+                   [Btn("↩️ انصراف", callback_data=f"rc:back:{tid}")]])
+
+
+async def mark_reviewed(bot, chat_id, message_id, media, tid):
+    """زیر رسید نتیجه نوشته و دکمه‌ها برداشته می‌شوند."""
+    r = b.STORE.one("SELECT * FROM topups WHERE id = ?", tid)
+    text = f"{receipt_caption(r)}\n\n{STATUS[r['status']]}" + (f" توسط {r['decided_by']}" if r["decided_by"] else "")
+    edit = bot.edit_message_caption if media else bot.edit_message_text
+    try:
+        await edit(**{"caption" if media else "text": text}, chat_id=chat_id, message_id=message_id)
+    except TelegramError as e:
+        log.warning("receipt #%s message not updated: %s", tid, type(e).__name__)
+
+
+@b.need("finance.approve")
+async def on_receipt_decision(update, ctx):
+    """دکمه‌های زیر رسید: rc:ok | no | nr | why | back | stop."""
+    q = update.callback_query
+    _, action, tid = q.data.split(":")
+    tid, actor = int(tid), update.effective_user.id
+    if action == "stop":  # انتظارِ دلیل را خود handler پاک کرده است
+        await q.answer("انصراف داده شد؛ رسید هنوز در انتظار است.")
+        return await q.edit_message_text(f"رسید #{tid} هنوز در انتظار است.", reply_markup=decision_buttons(tid))
+    r = b.STORE.one("SELECT * FROM topups WHERE id = ?", tid)
+    if not r:
+        return await q.answer("درخواست پیدا نشد.", show_alert=True)
+    where = (q.message.chat.id, q.message.message_id, bool(q.message.photo or q.message.document), tid)
+    if r["status"] != "pending":
+        await q.answer(f"این رسید قبلاً بررسی شده: {STATUS[r['status']]}", show_alert=True)
+        return await mark_reviewed(ctx.bot, *where)
+    if action in ("no", "back"):
+        await q.answer()
+        return await q.edit_message_reply_markup((reject_buttons if action == "no" else decision_buttons)(tid))
+    try:
+        b.not_own_money(actor, r["user_id"])
+        if action == "why":
+            ctx.user_data["ask"] = ("rreason", tid, *where[:3])
+            await q.answer()
+            return await q.message.reply_text(f"دلیل رد رسید #{tid} را بنویس؛ برای کاربر فرستاده می‌شود.",
+                                              reply_markup=Markup([[Btn("✖️ انصراف", callback_data=f"rc:stop:{tid}")]]))
+        await decide(actor, "topups", tid, action == "ok")
+    except core.UserError as e:
+        return await q.answer(str(e)[:200], show_alert=True)
+    await q.answer("تأیید شد و کیف پول شارژ شد." if action == "ok" else "رد شد.")
+    await mark_reviewed(ctx.bot, *where)
 
 
 async def send_receipt(update, ctx, rid):
     r = b.STORE.one("SELECT * FROM topups WHERE id = ?", rid)
     if not r or not r["receipt_file"]:
         raise core.UserError("رسید پیدا نشد.")
-    await deliver_receipt(ctx.bot, update.effective_chat.id, r)
+    pending = r["status"] == "pending" and b.can(update.effective_user.id, "finance.approve")
+    await deliver_receipt(ctx.bot, update.effective_chat.id, r,
+                          reply_markup=decision_buttons(rid) if pending else None)
 
 
 # ---------------- کیف پول کاربر ----------------
@@ -406,10 +462,12 @@ def request_view(actor, table, rid, confirm=None):
         else:
             text += f"\n\n{'تأیید' if confirm == '1' else 'رد'} نهایی؟"
             buttons = [[Btn("بله", callback_data=f"fin:{y}:{rid}:{confirm}")]]
+            if top and confirm == "0":
+                buttons.append([Btn("✏️ رد با دلیل", callback_data=f"rc:why:{rid}")])
     return text, buttons + [back(f"fin:{q}:0" if confirm is None else f"fin:{d}:{rid}")]
 
 
-async def decide(actor, table, rid, approve):
+async def decide(actor, table, rid, approve, reason=""):
     r = b.STORE.one(f"SELECT user_id FROM {table} WHERE id = ?", rid)
     if r:
         b.not_own_money(actor, r["user_id"])
@@ -417,7 +475,10 @@ async def decide(actor, table, rid, approve):
     r = fn(rid, approve, actor)
     event = ("topup_ok" if approve else "topup_no") if table == "topups" else "withdraw_done"
     await b.alert(event, r["bot_id"], r["user_id"], f"{'شارژ کیف پول' if table == 'topups' else 'برداشت'} "
-                                             f"{b.money(r['amount'])} {'تأیید' if approve else 'رد'} شد.")
+                                             f"{b.money(r['amount'])} {'تأیید' if approve else 'رد'} شد."
+                                             + (f"\nدلیل: {reason}" if reason else ""))
+    if reason:
+        b.STORE.audit(actor, "topup_reason", f"{rid} {reason}")
 
 
 def sales_view(page):
@@ -662,7 +723,7 @@ async def on_input(update, ctx, state):
     """از on_link صدا زده می‌شود (پس از بررسی مسدودی و سقف درخواست). خطا = همان سؤال باز می‌ماند."""
     kind, text = state[0], update.message.text.strip()
     bot_id, uid = b.tenant(ctx), update.effective_user.id
-    staff = {"pnew": "plans.manage", "pf": "plans.manage", "adj": "finance.approve"}
+    staff = {"pnew": "plans.manage", "pf": "plans.manage", "adj": "finance.approve", "rreason": "finance.approve"}
     if kind in staff and (bot_id != 0 or not b.can(uid, staff[kind])):
         raise core.UserError("مجوز این کار را نداری.")
     try:
@@ -674,6 +735,16 @@ async def on_input(update, ctx, state):
             await show(update, *methods_view(topup_amount(text)))
         elif kind == "receipt":
             await receive_receipt(update, ctx, state[1])
+        elif kind == "rreason":
+            tid = state[1]
+            r = b.STORE.one("SELECT * FROM topups WHERE id = ?", tid)
+            if r["status"] != "pending":
+                await update.message.reply_text(f"رسید #{tid} قبلاً بررسی شده: {STATUS[r['status']]}")
+            else:
+                b.not_own_money(uid, r["user_id"])
+                await decide(uid, "topups", tid, False, text[:200])
+                await update.message.reply_text(f"❌ رسید #{tid} رد شد و دلیل برای کاربر فرستاده شد.")
+            await mark_reviewed(ctx.bot, *state[2:], tid)
         elif kind == "wd":
             amount = number(text)
             if not 0 < amount <= b.STORE.withdrawable(bot_id, uid):

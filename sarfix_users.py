@@ -23,7 +23,7 @@ def date(ts):
     return time.strftime("%Y-%m-%d", time.gmtime(ts)) if ts else "—"
 
 
-ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:")
+ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:", "rc:")
 MAIN_MENU = "🏠 منوی اصلی"
 
 

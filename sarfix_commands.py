@@ -23,7 +23,6 @@ STAFF = (
     ("plans.manage", "plans_admin", "فهرست پلن‌ها"), ("plans.manage", "addplan", "ساخت پلن"),
     ("plans.manage", "setplan", "ویرایش پلن"), ("plans.manage", "discount", "ساخت کد تخفیف"),
     ("finance.view", "pending", "درخواست‌های مالی در انتظار"),
-    ("finance.approve", "ok_topup", "تأیید واریز"), ("finance.approve", "no_topup", "رد واریز"),
     ("finance.approve", "ok_wd", "تأیید برداشت"), ("finance.approve", "no_wd", "رد برداشت"),
     ("finance.refund", "refund", "بازپرداخت خرید"),
     ("channels.manage", "approve", "تأیید کانال خصوصی"), ("channels.manage", "unapprove", "برداشتن مجوز کانال"),

@@ -183,7 +183,7 @@ def handler(fn):
 
 
 # ورودی‌های متنی پنل مدیریت
-ADMIN_INPUTS = ("p_", "e_", "bc_", "g_new", "g_cf", "g_camp", "g_percent", "g_acode", "t_staff", "t_note",
+ADMIN_INPUTS = ("rreason", "p_", "e_", "bc_", "g_new", "g_cf", "g_camp", "g_percent", "g_acode", "t_staff", "t_note",
                 "t_find", "pnew", "pf", "adj")
 
 
@@ -266,11 +266,11 @@ async def alert(event, bot_id, user_id, text):
         await notify(bot_id, user_id, text)
 
 
-async def notify(bot_id, user_id, text):
+async def notify(bot_id, user_id, text, **kwargs):
     application = CHILDREN.get(bot_id)
     if application:
         try:
-            await application.bot.send_message(user_id, text)
+            await application.bot.send_message(user_id, text, **kwargs)
         except TelegramError as e:
             log.warning("message to %s via bot %s failed: %s: %s", user_id, bot_id, type(e).__name__, e)
 
@@ -511,7 +511,7 @@ ADMIN_HELP = (
                      "/discount کد درصد تعداد"),
     ("finance.refund", "/refund شماره‌ی‌خرید"),
     ("finance.view", "/pending"),
-    ("finance.approve", "/ok_topup N · /no_topup N · /ok_wd N · /no_wd N"),
+    ("finance.approve", "/ok_wd N · /no_wd N (واریزها: دکمه‌ی زیر هر رسید)"),
     ("channels.manage", "/approve لینک‌یاشناسه‌ی‌کانال [شماره‌ربات] · /unapprove شناسه · /grants"),
     ("bots.view", "/allbots"),
     ("bots.manage", "/ban N · /unban N"),
@@ -608,19 +608,17 @@ async def pending_cmd(update, ctx):
     await update.message.reply_text("\n".join(lines) or "موردی نیست.")
 
 
-def decision(kind, approve):
+def decision(approve):
+    """برداشت؛ واریز فقط با دکمه‌ی زیر رسید یا پنل تأیید می‌شود."""
     @need("finance.approve")
     async def fn(update, ctx):
-        table, decide = ("topups", STORE.decide_topup) if kind == "topup" else ("withdrawals", STORE.decide_withdrawal)
-        pending = STORE.one(f"SELECT user_id FROM {table} WHERE id = ?", int(ctx.args[0]))
+        pending = STORE.one("SELECT user_id FROM withdrawals WHERE id = ?", int(ctx.args[0]))
         if pending:
             not_own_money(update.effective_user.id, pending["user_id"])
-        row = decide(int(ctx.args[0]), approve, update.effective_user.id)
+        row = STORE.decide_withdrawal(int(ctx.args[0]), approve, update.effective_user.id)
         await update.message.reply_text("✅ ثبت شد.")
-        word = "تأیید" if approve else "رد"
-        event = ("topup_ok" if approve else "topup_no") if kind == "topup" else "withdraw_done"
-        await alert(event, row["bot_id"], row["user_id"],
-                     f"{'شارژ کیف پول' if kind == 'topup' else 'برداشت'} {money(row['amount'])} {word} شد.")
+        await alert("withdraw_done", row["bot_id"], row["user_id"],
+                    f"برداشت {money(row['amount'])} {'تأیید' if approve else 'رد'} شد.")
     return fn
 
 
@@ -828,8 +826,7 @@ def add_handlers(application, bot_id):
         commands.update({
             "newbot": newbot, "bots": mine.mybots, "admin": admin_cmd, "plans_admin": plans_admin, "addplan": addplan,
             "setplan": setplan, "discount": discount_cmd, "refund": refund_cmd, "pending": pending_cmd,
-            "ok_topup": decision("topup", True), "no_topup": decision("topup", False),
-            "ok_wd": decision("wd", True), "no_wd": decision("wd", False), "approve": approve_cmd,
+            "ok_wd": decision(True), "no_wd": decision(False), "approve": approve_cmd,
             "unapprove": unapprove_cmd, "grants": grants_cmd, "allbots": allbots, "ban": ban(1), "unban": ban(0),
             "block": block(True), "unblock": block(False), "revoke": revoke_cmd, "set": set_cmd,
             "settings": settings_cmd, "setlog": setlog_cmd, "broadcast": broadcast_cmd, "backup": backup_cmd,
@@ -839,7 +836,7 @@ def add_handlers(application, bot_id):
     for name, fn in commands.items():
         application.add_handler(CommandHandler(name, fn, filters=priv))
     for pattern, fn in ((r"^(buy|pay|code):", finance.on_purchase), (r"^w:", finance.on_wallet),
-                        (r"^fin:", finance.on_finance),
+                        (r"^fin:", finance.on_finance), (r"^rc:(ok|no|nr|why|back|stop):\d+$", finance.on_receipt_decision),
                         (r"^g:", growth.on_user), (r"^gr:", growth.on_admin), (r"^p:", panel.on_panel),
                         (r"^plans$", plans_cmd), (r"^tk:", support.on_user), (r"^ta:", support.on_staff),
                         (r"^bc:", broadcast.on_broadcast), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),

@@ -275,7 +275,7 @@ class TopUp(Bots):
         self.assertIn("sendPhoto", [c[1] for c in tp.FakeTelegram.calls])
         await self.press(self.mother, 1, "fin:ty:1:1")
         await self.press(self.mother, 1, "fin:ty:1:1")
-        await self.say(self.mother, 1, "/ok_topup 1")
+        await self.press(self.mother, 1, "rc:ok:1")
         self.assertEqual(self.s.balance(0, 5), 50000)
         self.assertTrue(any(str(c[2].get("chat_id")) == "5" and "تأیید شد" in c[2].get("text", "")
                             for c in tp.FakeTelegram.calls))
@@ -392,6 +392,50 @@ class Receipts(TopUp):
         self.assertTrue(any("ارسال نشد" in p.get("text", "") for p in self.to_admin("sendMessage")))
 
 
+class Decisions(Receipts):
+    async def pending(self):
+        await self.invoice()
+        tp.FakeTelegram.calls.clear()
+        await self.send_file(self.mother, 5, photo=self.PHOTO)
+
+    def told(self, uid):
+        return [p.get("text", "") for p in self.to(uid, "sendMessage")]
+
+    def to(self, uid, method):
+        return [p for _, name, p in tp.FakeTelegram.calls if name == method and str(p.get("chat_id")) == str(uid)]
+
+    async def test_buttons_under_receipt_approve_once(self):
+        await self.pending()
+        self.assertEqual(tp.callbacks(self.to_admin("sendPhoto")[0]), ["rc:ok:1", "rc:no:1"])
+        for uid in (5, 70):  # کاربر عادی و مدیرِ بدون مجوز مالی
+            self.s.set_role(70, "support", 1)
+            await self.press(self.mother, uid, "rc:ok:1")
+        self.assertEqual(self.status(), "pending")
+        await self.press(self.mother, 1, "rc:ok:1")
+        await self.press(self.mother, 1, "rc:ok:1")
+        await self.press(self.mother, 1, "rc:nr:1")
+        self.assertEqual((self.status(), self.s.balance(0, 5)), ("approved", 50000))
+        self.assertEqual(sum("تأیید شد" in t for t in self.told(5)), 1)
+
+    async def test_reject_with_reason(self):
+        await self.pending()
+        await self.press(self.mother, 1, "rc:no:1")
+        await self.press(self.mother, 1, "rc:why:1")
+        await self.say(self.mother, 1, "مبلغ با رسید نمی‌خواند")
+        self.assertEqual((self.status(), self.s.balance(0, 5)), ("rejected", 0))
+        self.assertTrue(any("دلیل: مبلغ با رسید نمی‌خواند" in t for t in self.told(5)))
+
+    async def test_cancelled_reason_keeps_receipt_pending_and_commands_are_gone(self):
+        await self.pending()
+        await self.press(self.mother, 1, "rc:why:1")
+        await self.press(self.mother, 1, "rc:stop:1")
+        await self.say(self.mother, 1, "سلام")
+        await self.say(self.mother, 1, "/ok_topup 1")
+        self.assertEqual(self.status(), "pending")
+
+
+for _name in [n for n in Receipts.__dict__ if n.startswith("test_")]:
+    setattr(Decisions, _name, None)
 for _name in [n for n in dir(TopUp) if n.startswith("test_") and n in TopUp.__dict__]:
     setattr(Receipts, _name, None)
 
