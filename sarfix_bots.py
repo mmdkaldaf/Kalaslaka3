@@ -848,6 +848,8 @@ def add_handlers(application, bot_id):
     application.add_error_handler(on_error)
     for name, fn in buttons.items():
         application.add_handler(MessageHandler(MenuButton(name) & priv, fn))
+    application.add_handler(MessageHandler(users.PhoneNav() & priv, users.on_phone_nav))
+    application.add_handler(MessageHandler(filters.CONTACT & priv, users.on_contact))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & priv, on_link))
     media = (filters.PHOTO | filters.VIDEO | filters.Document.ALL | filters.AUDIO | filters.VOICE |
              filters.ANIMATION | filters.VIDEO_NOTE)

@@ -44,6 +44,24 @@ def token_hash_if_valid(token: str, secret: bytes):
 
 
 # ---------- سیاست دسترسی ----------
+def jalali(ts, tz_min=0):
+    """تاریخ شمسی (سال/ماه/روز) برای زمان یونیکس."""
+    t = time.gmtime(ts + tz_min * 60)
+    gy, gm, gd = t.tm_year, t.tm_mon, t.tm_mday
+    leap_year = gy + 1 if gm > 2 else gy
+    days = (355666 + 365 * gy + (leap_year + 3) // 4 - (leap_year + 99) // 100 + (leap_year + 399) // 400 + gd
+            + (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)[gm - 1])
+    jy = -1595 + 33 * (days // 12053)
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    jm, jd = (1 + days // 31, 1 + days % 31) if days < 186 else (7 + (days - 186) // 30, 1 + (days - 186) % 30)
+    return f"{jy}/{jm:02d}/{jd:02d}"
+
+
 def decide_access(*, is_private, protected, requester_id, owner_id, granted):
     """خروجی: (مجاز؟، دلیل). Protected هرگز مجاز نیست."""
     if protected:

@@ -205,5 +205,38 @@ class Bots(Flow):
         self.assertEqual((self.s.bot(1)["deleted"], 1 in bots.CHILDREN), (0, True))
 
 
+class Account(Bots):
+    for _name in [n for n in dir(Bots) if n.startswith("test_")]:
+        locals()[_name] = None
+
+    def test_jalali_dates(self):
+        import calendar, sarfix_core as core
+        for gregorian, jalali in (((2021, 3, 21), "1400/01/01"), ((2024, 3, 20), "1403/01/01"),
+                                  ((2025, 3, 20), "1403/12/30"), ((2025, 3, 21), "1404/01/01"),
+                                  ((2026, 12, 27), "1405/10/06")):
+            self.assertEqual(core.jalali(calendar.timegm((*gregorian, 12, 0, 0))), jalali)
+        self.assertEqual(core.jalali(calendar.timegm((2025, 3, 20, 22, 0, 0)), 210), "1404/01/01")
+
+    async def test_account_page_and_optional_phone(self):
+        await self.say(self.mother, 5, "/start")
+        await self.say(self.mother, 6, "/start ref5")
+        tp.fund(self.s, 0, 5, 700)
+        text, buttons = await self.press(self.mother, 5, "acc:me")
+        for part in ("شناسه: 5", "کد معرف: ref5", "ثبت نشده", "زیرمجموعه: 1", "کاربر عادی", "700", "تاریخ ثبت‌نام: 1"):
+            self.assertIn(part, text)
+        for data in ("acc:phone", "w:pays", "home"):
+            self.assertIn(data, buttons)
+        await self.press(self.mother, 5, "acc:phone")
+        contact = {"phone_number": "989121111111", "first_name": "u"}
+        self.assertIn("خودت", await self.send(self.mother, 5, {"contact": {**contact, "user_id": 6}}))
+        self.assertIsNone(self.s.user(0, 5)["phone"])
+        out = await self.send(self.mother, 5, {"contact": {**contact, "user_id": 5}})
+        self.assertIn("+989121111111", out)
+        self.assertEqual(self.s.user(0, 5)["phone"], "+989121111111")
+        await self.press(self.mother, 5, "acc:nophone")
+        self.assertIsNone(self.s.user(0, 5)["phone"])
+        self.assertIn("ثبت نشد", await self.say(self.mother, 5, "🏠 منوی اصلی"))
+
+
 if __name__ == "__main__":
     unittest.main()

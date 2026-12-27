@@ -21,7 +21,8 @@ VARS = {
     "buyers": "تعداد خریدار", "purchases": "تعداد خرید", "sales": "مبلغ فروش", "commission": "پورسانت",
     "paid": "تسویه‌شده", "held": "در انتظار تسویه", "available": "قابل برداشت", "number": "شماره",
     "state": "وضعیت ربات", "users": "تعداد کاربران", "bytes": "حجم مصرفی", "category": "موضوع تیکت",
-    "created": "تاریخ ثبت", "hours": "ساعت تا تمدید سهمیه", "updated": "تاریخ آخرین تغییر", "seconds": "ثانیه",
+    "ref_code": "کد معرف", "phone": "شماره تماس", "invoices": "تعداد فاکتور پرداخت‌شده",
+    "referrals": "تعداد زیرمجموعه", "group": "گروه کاربری", "created": "تاریخ ثبت", "hours": "ساعت تا تمدید سهمیه", "updated": "تاریخ آخرین تغییر", "seconds": "ثانیه",
 }
 
 # ---------------- متن‌ها ----------------
@@ -79,6 +80,7 @@ for _key, _label in (
         ("new_bot", "➕ ساخت ربات تازه"), ("manage_bot", "⚙️ تنظیم همین ربات"), ("bot_name", "✏️ اسم"),
         ("bot_welcome", "👋 پیام خوش‌آمد"), ("bot_price", "💲 قیمت‌ها"), ("bot_delete", "🗑 حذف ربات"),
         ("welcome_default", "♻️ خوش‌آمد پیش‌فرض"),
+        ("phone", "📱 ثبت شماره تماس"), ("phone_remove", "🗑 حذف شماره تماس"), ("share_phone", "📱 اشتراک شماره"),
         ("older_messages", "◀️ پیام‌های قدیمی‌تر"), ("newer_messages", "پیام‌های تازه‌تر ▶️")):
     add("btn", _key, _label, _label)
 add("btn", "plan_row", "دکمه‌ی هر پلن در فهرست خرید", "{title} · {days} روز · {price}")
@@ -127,9 +129,15 @@ add("wallet", "ask_code", "پرسیدن کد تخفیف", "کد تخفیف را 
 add("wallet", "bought", "خرید موفق", "✅ پلن فعال شد.")
 
 # حساب و تنظیمات
-add("account", "home", "حساب من", "👤 {name}{username}\nشناسه: {id}\nعضویت: {date}\nاشتراک فعال: {subs}\n"
-                                 "دانلود موفق: {downloads} · {size}\nکیف پول: {balance}\n"
-                                 "درآمد قابل برداشت: {earnings}{role}")
+add("account", "home", "حساب من", "👤 {name}{username}\nشناسه: {id}\nگروه کاربری: {group}\nکد معرف: {ref_code}\n"
+                                 "شماره تماس: {phone}\nتاریخ ثبت‌نام: {date}\n\nموجودی کیف پول: {balance}\n"
+                                 "تعداد خرید: {purchases}\nفاکتور پرداخت‌شده: {invoices}\n"
+                                 "زیرمجموعه: {referrals} نفر\n\nاشتراک فعال: {subs}\n"
+                                 "دانلود موفق: {downloads} · {size}\nدرآمد قابل برداشت: {earnings}")
+add("account", "ask_phone", "درخواست شماره تماس",
+    "ثبت شماره اختیاری است. اگر می‌خواهی، دکمه‌ی «📱 اشتراک شماره» را بزن.")
+add("account", "phone_saved", "شماره ذخیره شد", "✅ شماره‌ات ثبت شد.")
+add("account", "phone_skipped", "انصراف از ثبت شماره", "باشه، شماره‌ای ثبت نشد.")
 add("account", "prefs_on", "تنظیمات (پیام همگانی روشن)",
     "پیام‌های همگانی: روشن\nاعلان‌های خرید، پرداخت و تیکت خودت جدا از این گزینه‌اند.")
 add("account", "prefs_off", "تنظیمات (پیام همگانی خاموش)",
@@ -360,6 +368,7 @@ SOLUTIONS = {
     "bot_missing": "شماره‌ی ربات را از «🤖 ربات‌های من» ببین.",
     "bot_off": "اول ربات را از «🤖 ربات‌های من» روشن کن.",
     "bot_price": "قیمتی برابر یا بیشتر از قیمت پایه بفرست.",
+    "own_phone": "از «👤 حساب من» دوباره «ثبت شماره تماس» را بزن.",
     "bot_rename": "تلگرام تغییر نام ربات را محدود می‌کند؛ چند دقیقه صبر کن.",
 }
 
@@ -430,6 +439,7 @@ same("attachment_big", "پیوست بزرگ", "حجم پیوست بیشتر از
 same("bot_limit", "سقف تعداد ربات", "به سقف تعداد ربات رسیده‌ای.")
 same("bot_dup", "ربات تکراری", "این ربات قبلاً ثبت شده است.")
 same("bot_token", "توکن نادرست", "توکن نامعتبر است. کل توکنی را که @BotFather داد بفرست.")
+same("own_phone", "شماره‌ی دیگران", "فقط شماره‌ی خودت را با دکمه‌ی «اشتراک شماره» بفرست.")
 same("bot_rename", "تغییر نام رد شد", "تلگرام تغییر نام را نپذیرفت؛ کمی بعد دوباره امتحان کن.")
 same("bot_rejected", "توکن رد شد", "تلگرام این توکن را نپذیرفت.")
 same("bot_missing", "ربات پیدا نشد", "چنین رباتی در حساب تو نیست.")
@@ -500,7 +510,7 @@ MENUS = {
                                 ["menu.help", "menu.support"], ["menu.tutorial"], ["menu.newbot", "menu.mybots", "menu.manage"]]),
     "wallet": ("کیف پول", [["btn.topup"], ["btn.tx", "btn.pays"], ["btn.subs", "btn.plans"],
                            ["btn.withdraw", "btn.gift"]]),
-    "account": ("حساب من", [["btn.prefs"], ["btn.plans"]]),
+    "account": ("حساب من", [["btn.phone"], ["btn.pays"], ["btn.prefs"], ["btn.plans"]]),
     "tutorial": ("موضوع‌های آموزش", [[f"btn.tut_{t}"] for t in TUTORIAL]),
     "support": ("پشتیبانی", [["btn.ticket_new"], ["btn.tickets"], ["btn.tickets_open", "btn.tickets_closed"]]),
     "invite": ("دعوت دوستان", [["btn.withdraw", "btn.gift"], ["btn.agency"]]),
