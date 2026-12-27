@@ -6,11 +6,12 @@ import os, time, shutil, asyncio, logging
 from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 from telegram.error import TelegramError
 from telethon.errors import (FloodWaitError, ChannelPrivateError, ServerError, UsernameNotOccupiedError,
-                             UsernameInvalidError)
+                             UsernameInvalidError, FileReferenceExpiredError)
 
 import reader_setup_bot as rs
 import sarfix_bots as b
 import sarfix_core as core
+import sarfix_stream as stream
 import sarfix_texts as tx
 
 log = logging.getLogger("sarfix.downloads")
@@ -18,7 +19,7 @@ PAGE = 8
 MINUTE = 60          # در تست‌ها کوچک می‌شود
 BACKOFF = 5          # ثانیه؛ هر تلاش دو برابر
 MAX_FLOOD_WAIT = 60
-TRANSIENT = (ConnectionError, TimeoutError, asyncio.TimeoutError, OSError, ServerError)
+TRANSIENT = (ConnectionError, TimeoutError, asyncio.TimeoutError, OSError, ServerError, FileReferenceExpiredError)
 UPLOAD = "@upload"   # jobs.chat برای فایلی که کاربر مستقیم فرستاده؛ msg_id همان پیام در گفت‌وگو با ربات
 ICONS = {"done": "✅", "failed": "⛔", "cancelled": "✖️", "running": "⏳", "interrupted": "⚠️"}
 NAMES = {"done": "انجام شد", "failed": "ناموفق", "cancelled": "لغو شد", "interrupted": "قطع شد"}
@@ -68,17 +69,28 @@ async def say(job_id, text, buttons=None):
     return False
 
 
+def link_url(row):
+    return b.app_core.link_url(row, b.CFG, b.STORE)
+
+
 def new_link(link_id):
-    token, token_hash = core.make_token(b.CFG.secret)
-    b.STORE.set_link_token(link_id, token_hash)
-    return f"{b.CFG.base_url}/d/{token}"
+    """آدرس تازه؛ قبلی از کار می‌افتد."""
+    return b.app_core.link_url(b.STORE.link(link_id), b.CFG, b.STORE, rotate=True)
 
 
 def ready_text(row, url):
     left = max(int(row["expires_at"] - time.time()), 60)
     limit = f"\n🔁 حداکثر {row['max_downloads']} بار دانلود" if row["max_downloads"] else ""
-    return tx.t("dl.ready", filename=row["filename"], size=core.human_bytes(row["size"]),
+    text = tx.t("dl.ready", filename=row["filename"], size=core.human_bytes(row["size"]),
                 ttl=b.app_core.ttl_text(left), limit=limit, url=url)
+    return text + "\n\n" + tx.t("dl.streaming") if row["state"] == "fetching" else text
+
+
+def with_link(job_id, text):
+    """پیام وضعیت نباید لینکی را که کاربر گرفته پاک کند."""
+    job = b.STORE.job(job_id)
+    row = job["link_id"] and b.STORE.live_link(job["link_id"])
+    return f"{ready_text(row, link_url(row))}\n\n{text}" if row else text
 
 
 def error_text(e):
@@ -92,6 +104,8 @@ def error_text(e):
         return "Reader به این کانال دسترسی ندارد (عضو نیست، خارج یا حذف شده است)."
     if isinstance(e, (TimeoutError, asyncio.TimeoutError)):
         return "دریافت فایل بیش از مهلت طول کشید."
+    if isinstance(e, (ConnectionError, ServerError, FileReferenceExpiredError)):
+        return "ارتباط با تلگرام هنگام دریافت فایل قطع شد؛ دوباره امتحان کن."
     return "خطای داخلی؛ دوباره امتحان کن. اگر تکرار شد به پشتیبانی بگو."
 
 
@@ -141,7 +155,8 @@ async def execute(job_id):
                 row = store.live_link(job["link_id"])
                 if not row:
                     raise core.UserError("لینک این دانلود دیگر معتبر نیست.")
-                return await finish_ok(job_id, row, new_link(row["id"]))
+                if row["state"] == "ready":
+                    return await finish_ok(job_id, row, link_url(row))
             try:
                 return await attempt(job)
             except Exception as e:
@@ -151,11 +166,11 @@ async def execute(job_id):
                     wait = e.seconds
                 elif not isinstance(e, TRANSIENT):
                     raise
-                if tries > int(store.setting("retry_count")) or store.job(job_id)["link_id"]:
+                if tries > int(store.setting("retry_count")):
                     raise
                 log.warning("job %s attempt %s failed: %s", job_id, tries, type(e).__name__)
                 store.set_job(job_id, phase="queued")
-                await say(job_id, tx.t("dl.retrying"), status_buttons(job_id))
+                await say(job_id, with_link(job_id, tx.t("dl.retrying")), status_buttons(job_id))
                 await asyncio.sleep(wait)
     except asyncio.CancelledError:
         raise  # وضعیت را cancel() ثبت کرده؛ در خاموش‌شدن سرویس، کار در صف می‌ماند
@@ -166,8 +181,14 @@ async def execute(job_id):
             code = b.record_error(e, "دانلود", store.job(job_id)["bot_id"], job_id)
             log.error("download job %s failed (%s): %s", job_id, code, type(e).__name__, exc_info=True)
         text = error_text(e)
+        job = store.job(job_id)
+        link = job["link_id"] and store.link(job["link_id"])
         store.finish_job(job_id, "failed", error=text)
-        text = tx.error(text)
+        if link and link["state"] != "ready":
+            b.app_core.fail_link(link["id"])
+            text = tx.error(text) + "\n" + tx.t("dl.link_failed")
+        else:
+            text = tx.error(text)
         if code:
             text += f"\nکد پیگیری: {code}"
         await say(job_id, f"❌ {text}",
@@ -180,31 +201,35 @@ async def attempt(job):
     store, job_id, bot_id, uid = b.STORE, job["id"], job["bot_id"], job["user_id"]
     last = {"t": 0.0}
 
+    async def on_link(res):  # لینک فوری، پیش از پایان دریافت
+        row = store.link(res["link_id"])
+        await say(job_id, ready_text(row, res["url"]), status_buttons(job_id))
+
     async def progress(done, total):
+        if store.job(job_id)["phase"] != "processing":
+            store.set_job(job_id, phase="processing")
         if time.time() - last["t"] < 4:
             return
         last["t"] = time.time()
         store.set_job(job_id, received=done, total=total)
         pct = int(done * 100 / total) if total else 0
-        await say(job_id, tx.t("dl.progress", percent=pct, size=core.human_bytes(done), total=core.human_bytes(total)),
-                  status_buttons(job_id))
+        text = tx.t("dl.progress", percent=pct, size=core.human_bytes(done), total=core.human_bytes(total))
+        await say(job_id, with_link(job_id, text), status_buttons(job_id))
 
-    priority = 0 if store.active_subs(bot_id, uid) else 1
-    async with b.app_core.SEM.slot(priority):
-        if store.is_blocked(bot_id, uid):  # ممکن است در زمان انتظار مسدود شده باشد
-            raise core.UserError("دسترسی تو مسدود شده است.")
-        store.set_job(job_id, phase="processing", started_at=int(time.time()), attempts=job["attempts"] + 1)
-        info = info_of(job)
-        if info.get("file"):
-            work = b.app_core.process_link(info, uid, b.CFG, store, lambda: b.bot_reader(bot_id), None, progress,
-                                           bot_id=bot_id, job_id=job_id)
-        else:
-            work = b.app_core.process_with_readers(info, uid, list(rs.load()), b.CFG, store, rs.reader, rs._resolve,
-                                                   progress, bot_id=bot_id, job_id=job_id)
-        res = await asyncio.wait_for(
-            work,
-            int(store.setting("download_timeout_minutes")) * MINUTE)
-    await finish_ok(job_id, store.live_link(res["link_id"]), res["url"])
+    if store.is_blocked(bot_id, uid):
+        raise core.UserError("دسترسی تو مسدود شده است.")
+    store.set_job(job_id, started_at=int(time.time()), attempts=job["attempts"] + 1)
+    info = info_of(job)
+    options = dict(bot_id=bot_id, job_id=job_id, on_link=on_link,
+                   priority=0 if store.active_subs(bot_id, uid) else 1,
+                   timeout=int(store.setting("download_timeout_minutes")) * MINUTE)
+    if info.get("file"):
+        res = await b.app_core.process_link(info, uid, b.CFG, store, lambda: b.bot_reader(bot_id), None, progress,
+                                            **options)
+    else:
+        res = await b.app_core.process_with_readers(info, uid, list(rs.load()), b.CFG, store, rs.reader, rs._resolve,
+                                                    progress, **options)
+    await finish_ok(job_id, store.link(res["link_id"]), res["url"])
 
 
 async def finish_ok(job_id, row, url):
@@ -222,19 +247,28 @@ async def finish_ok(job_id, row, url):
 async def cancel(job_id):
     """True اگر کار فعال بود. سهمیه‌ی رزروشده هنگام توقف کار آزاد می‌شود."""
     job = b.STORE.job(job_id)
-    if not job or job["status"] != "running" or job["link_id"]:
+    if not job or job["status"] != "running":
+        return False
+    link = job["link_id"] and b.STORE.link(job["link_id"])
+    if link and link["state"] == "ready":
         return False
     b.STORE.finish_job(job_id, "cancelled")
     entry = b.RUNNING.get(job_id)
     if entry:
         entry[2].cancel()
-    await say(job_id, tx.t("dl.cancelled"))
+    text = tx.t("dl.cancelled")
+    if link:
+        b.app_core.fail_link(link["id"])
+        if link["opened"]:
+            text += "\n" + tx.t("dl.cancel_charged")
+    await say(job_id, text)
     return True
 
 
 async def resume():
-    """پس از Restart: کارهای ناتمام دوباره در صف می‌روند (دانلود از تلگرام از ابتدا)."""
+    """پس از Restart: کارهای ناتمام دوباره در صف می‌روند (دانلود از تلگرام از ابتدا؛ لینک داده‌شده می‌ماند)."""
     store = b.STORE
+    stream.CLOSING = False
     for job in store.q("SELECT * FROM jobs WHERE status = 'running' ORDER BY id"):
         job_id, bot_id, uid = job["id"], job["bot_id"], job["user_id"]
         application = b.CHILDREN.get(bot_id)
@@ -243,13 +277,15 @@ async def resume():
             continue
         if not application or store.is_blocked(bot_id, uid) or not (staff or b.is_open(uid)):
             store.finish_job(job_id, "interrupted", error="پس از راه‌اندازی دوباره ادامه پیدا نکرد")
+            b.app_core.fail_link(job["link_id"])
             continue
         if not job["link_id"] and job["attempts"] > int(store.setting("retry_count")):
             store.finish_job(job_id, "failed", error="پس از چند تلاش ناتمام ماند")
+            b.app_core.fail_link(job["link_id"])
             continue
         try:
             message = await application.bot.send_message(
-                uid, tx.t("dl.resumed"),
+                uid, with_link(job_id, tx.t("dl.resumed")), disable_web_page_preview=True,
                 reply_markup=status_buttons(job_id), protect_content=bool(bot_id))
             store.set_job(job_id, status_msg=message.message_id)
         except TelegramError:
@@ -259,10 +295,12 @@ async def resume():
 
 async def shutdown():
     """کارها متوقف می‌شوند ولی در دیتابیس running می‌مانند تا پس از راه‌اندازی ادامه پیدا کنند."""
+    stream.CLOSING = True
     tasks = [entry[2] for entry in b.RUNNING.values()]
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    await stream.shutdown()
 
 
 # ---------------- صفحه‌های کاربر ----------------
@@ -312,6 +350,9 @@ def can_retry(job):
 def job_view(job):
     jid, lines, buttons = job["id"], job_lines(job), []
     if job["status"] == "running":
+        row = job["link_id"] and b.STORE.live_link(job["link_id"])
+        if row:
+            lines.append(ready_text(row, link_url(row)))
         buttons.append([Btn(tx.t("btn.cancel_job"), callback_data=f"cancel:{jid}"),
                         Btn(tx.t("btn.refresh"), callback_data=f"dl:j:{jid}")])
     elif can_retry(job):

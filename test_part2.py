@@ -34,6 +34,7 @@ class FakeClient:
     async def download_media(self, msg, file, progress_callback=None):
         with open(file, "wb") as f:
             f.write(tp.base.DATA)
+            f.truncate(msg.file.size)  # به اندازه‌ی حجم اعلامی
         return file
 
 

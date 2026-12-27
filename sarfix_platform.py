@@ -970,17 +970,36 @@ class Platform(core.Store):
         return self.q(f"SELECT * FROM jobs WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
                       *args, size, page * size), total
 
+    def link(self, link_id):
+        return self.one("SELECT * FROM links WHERE id = ?", link_id)
+
+    def set_link(self, link_id, **fields):
+        if set(fields) - {"state", "opened"}:
+            raise ValueError(fields)
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        self.db.execute(f"UPDATE links SET {sets} WHERE id = ?", (*fields.values(), link_id))
+
+    def reusable_link(self, bot_id, user_id, path, scope, chat_id):
+        """لینک زنده‌ی همین کاربر برای همین فایل و منبع که هنوز سقف دریافتش تمام نشده."""
+        return self.one("SELECT * FROM links WHERE path = ? AND bot_id = ? AND user_id = ? AND scope = ? "
+                        "AND chat_id IS ? AND deleted = 0 AND revoked = 0 AND gen IS NOT NULL AND expires_at > ? "
+                        "AND (max_downloads IS NULL OR downloads < max_downloads) AND (state = 'ready' OR "
+                        "(state = 'fetching' AND id IN (SELECT link_id FROM jobs WHERE status = 'running' "
+                        "AND link_id IS NOT NULL))) ORDER BY id DESC", path, bot_id, user_id, scope, chat_id,
+                        int(time.time()))
+
     def live_link(self, link_id):
-        return self.one("SELECT * FROM links WHERE id = ? AND deleted = 0 AND revoked = 0 AND expires_at > ?",
+        return self.one("SELECT * FROM links WHERE id = ? AND deleted = 0 AND revoked = 0 AND state != 'failed' "
+                        "AND expires_at > ?",
                         link_id, int(time.time()))
 
     def live_links(self, bot_id, user_id):
         return self.one("SELECT COUNT(*) c FROM links WHERE bot_id = ? AND user_id = ? AND deleted = 0 "
-                        "AND revoked = 0 AND expires_at > ?", bot_id, user_id, int(time.time()))["c"]
+                        "AND revoked = 0 AND state = 'ready' AND expires_at > ?", bot_id, user_id, int(time.time()))["c"]
 
-    def set_link_token(self, link_id, token_hash):
+    def set_link_token(self, link_id, token_hash, gen):
         """توکن تازه برای همان فایل؛ آدرس قبلی از کار می‌افتد و شمارنده‌ی دریافت‌ها حفظ می‌شود."""
-        self.db.execute("UPDATE links SET token_hash = ? WHERE id = ?", (token_hash, link_id))
+        self.db.execute("UPDATE links SET token_hash = ?, gen = ? WHERE id = ?", (token_hash, gen, link_id))
 
     # ---------- وضعیت Readerها (نشست‌ها در readers.json می‌مانند) ----------
     def reader_state(self, label):
@@ -1055,8 +1074,12 @@ class Platform(core.Store):
         self.db.execute("UPDATE subscriptions SET reserved_bytes = 0, reserved_count = 0")
         # کارهایی که لینک پیامشان ثبت شده دوباره وارد صف می‌شوند؛ بقیه (نسخه‌ی قبل) قطع‌شده‌اند
         self.db.execute("UPDATE jobs SET status = 'interrupted' WHERE status = 'running' AND chat IS NULL")
-        self.db.execute("UPDATE jobs SET phase = 'queued', free = CASE WHEN link_id IS NULL THEN 0 ELSE free END "
-                        "WHERE status = 'running'")
+        # کارِ با لینک ناتمام هنوز چیزی کسر نکرده؛ دوباره دریافت و یک بار کسر می‌شود
+        self.db.execute("UPDATE jobs SET phase = 'queued', free = CASE WHEN link_id IS NULL OR link_id IN "
+                        "(SELECT id FROM links WHERE state != 'ready') THEN 0 ELSE free END WHERE status = 'running'")
+        # لینک ناتمامی که هیچ کاری ادامه‌اش نمی‌دهد
+        self.db.execute("UPDATE links SET state = 'failed' WHERE state = 'fetching' AND id NOT IN "
+                        "(SELECT link_id FROM jobs WHERE status = 'running' AND link_id IS NOT NULL)")
 
     # ---------- تیکت ----------
     def ticket(self, ticket_id):

@@ -248,7 +248,7 @@ class Recovery(unittest.TestCase):
         self.assertEqual(s.claim_download("h", True)[1], None)
         self.assertEqual(s.remaining(1, "d", 100), 95)
         self.assertEqual((s.get_link("h")["bot_id"], s.get_link("h")["chat_id"]), (0, None))
-        self.assertTrue(os.path.exists(path + ".before-v11"))
+        self.assertTrue(os.path.exists(path + ".before-v12"))
         platform.Platform(path)  # اجرای دوباره بی‌اثر است
 
     def test_backup_restores_money_and_keeps_n(self):
@@ -296,11 +296,11 @@ class Migration(unittest.TestCase):
     def test_v1_with_money_but_no_links_is_backed_up_then_upgraded(self):
         path = v1_database()
         s = platform.Platform(path)
-        self.assertEqual((version(path), s.balance(0, 5)), (11, 700))
-        self.assertEqual(version(path + ".before-v11"), 1)
-        os.remove(path + ".before-v11")
+        self.assertEqual((version(path), s.balance(0, 5)), (12, 700))
+        self.assertEqual(version(path + ".before-v12"), 1)
+        os.remove(path + ".before-v12")
         platform.Platform(path)  # اجرای دوباره: نه Migration، نه پشتیبان تازه
-        self.assertFalse(os.path.exists(path + ".before-v11"))
+        self.assertFalse(os.path.exists(path + ".before-v12"))
 
     def test_failed_backup_or_migration_changes_nothing(self):
         path = v1_database()
@@ -325,7 +325,7 @@ class Migration(unittest.TestCase):
         old.seen(0, 5)
         old.db.close()
         s = platform.Platform(path)
-        self.assertEqual((version(path), version(path + ".before-v11")), (11, 2))
+        self.assertEqual((version(path), version(path + ".before-v12")), (12, 2))
         self.assertEqual((s.user(0, 5)["notify"], s.permissions(5)), (1, set()))
         s.seen(0, 6)  # همان INSERT نسخه‌ی قبل، برای بازگشت
 
@@ -491,6 +491,8 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
             self.patches.append(mock.patch.object(module, "STORE", store))
             self.patches[-1].start()
         self.s = store
+        for entry in os.scandir(a.CFG.files_dir):  # فایلِ تست قبلی دوباره استفاده نشود
+            os.remove(entry.path)
         bots._hits.clear()
         self.s.set_setting("open_public", "1")
         self.mother = bots.build(rs.BOT_TOKEN, 0)
@@ -790,7 +792,7 @@ class Finance(unittest.TestCase):
                        "VALUES (0, 5, 'wallet', 700, 'topup', 't', 't', 1)")
         old.db.close()
         s = platform.Platform(path)
-        self.assertEqual((version(path), version(path + ".before-v11"), s.balance(0, 5)), (11, 4, 700))
+        self.assertEqual((version(path), version(path + ".before-v12"), s.balance(0, 5)), (12, 4, 700))
         s.db.execute("INSERT INTO ledger (bot_id, user_id, account, amount, kind, ref, idem, created_at) "
                      "VALUES (0, 5, 'wallet', 1, 'topup', 'u', 'u', 1)")  # INSERT نسخه‌ی قبل، برای بازگشت
         s.add_plan("x", "x")
@@ -983,7 +985,7 @@ class Growth(unittest.TestCase):
         old.db.execute("INSERT INTO discounts VALUES ('OLD', 25, 3, 2)")
         old.db.close()
         s = platform.Platform(path)
-        self.assertEqual((version(path), version(path + ".before-v11")), (11, 5))
+        self.assertEqual((version(path), version(path + ".before-v12")), (12, 5))
         self.assertEqual(s.quote(0, {"id": 0, "code": "x", "price": 100}, "OLD"), 75)
         self.assertEqual(s.one("SELECT uses FROM discounts")["uses"], 2)
 
@@ -1316,7 +1318,7 @@ class Engine(BotFlow):
     async def test_retries_exhausted_then_user_retries(self):
         self.s.set_setting("retry_count", "1")
         flaky = self.flaky(2)
-        self.assertIn("خطای داخلی", await self.link())
+        self.assertIn("ارتباط با تلگرام", await self.link())
         job = self.jobs()[0]
         self.assertEqual((flaky.count, job["status"], tuple(self.used())), (2, "failed", (0, 0)))
         await self.press(self.mother, 5, f"dl:retry:{job['id']}")
@@ -1425,7 +1427,7 @@ class Engine(BotFlow):
         await self.press(self.mother, 1, "adm:rdt:reader1:1")
         self.assertIn("Reader فعالی نیست", await self.link())
 
-    async def test_revoked_grant_during_download_gives_no_link(self):
+    async def test_revoked_grant_during_download_kills_the_link(self):
         store = self.s
 
         class Revoking(base.Reader):
@@ -1436,7 +1438,8 @@ class Engine(BotFlow):
         self.reader = Revoking()
         self.s.grant(777, -1, 1)
         self.assertIn("تأیید نشده", await self.say(self.mother, 5, "https://t.me/c/777/5"))
-        self.assertEqual((self.s.one("SELECT COUNT(*) c FROM links")["c"], tuple(self.used())), (0, (0, 0)))
+        link = self.s.one("SELECT * FROM links")
+        self.assertEqual((link["state"], os.path.exists(link["path"]), tuple(self.used())), ("failed", False, (0, 0)))
 
     async def test_job_buttons_are_owner_and_permission_checked(self):
         await self.link()
@@ -1485,7 +1488,7 @@ class SupportStore(unittest.TestCase):
             s.db.execute("INSERT INTO deliveries (broadcast_id, bot_id, user_id) VALUES (1, 0, 5)")
             s.db.close()
         s = platform.Platform(path)
-        self.assertEqual((version(path), version(path + ".before-v11"), s.balance(0, 5)), (11, 7, 700))
+        self.assertEqual((version(path), version(path + ".before-v12"), s.balance(0, 5)), (12, 7, 700))
         self.assertEqual([r["text"] for r in s.due_deliveries()], ["old"])
         # کد قبلی با ستون‌های نام‌دار درج می‌کند
         s.db.execute("INSERT INTO broadcasts (text, send_at) VALUES ('rollback', 1)")

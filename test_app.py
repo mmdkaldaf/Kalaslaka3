@@ -49,9 +49,17 @@ async def run(uid=1, private=False, ent=CHANNEL, reader=None):
     return await a.process_link(info, uid, a.CFG, a.STORE, cm, resolve)
 
 
+def reset():
+    """هر تست از صفر: فایل‌ها و لینک‌های تست قبلی دوباره استفاده نشوند."""
+    a.STORE.db.execute("DELETE FROM quota")
+    a.STORE.db.execute("DELETE FROM links")
+    for entry in os.scandir(a.CFG.files_dir):
+        os.remove(entry.path)
+
+
 class E2E(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        a.STORE.db.execute("DELETE FROM quota")
+        reset()
         self.http = TestClient(TestServer(a.make_web_app()))
         await self.http.start_server()
 
@@ -130,7 +138,7 @@ class E2E(unittest.IsolatedAsyncioTestCase):
     async def test_no_extension_and_failed_download(self):
         res = await run(reader=Reader(name="README", ext=".txt"))
         self.assertEqual((await self.get(res))[1], DATA)
-        a.STORE.db.execute("DELETE FROM quota")
+        reset()
         with self.assertRaises(ConnectionError):
             await run(reader=Reader(fail=True))
         self.assertEqual(self.used(1), 0)
@@ -168,7 +176,7 @@ class PrivateChannel(unittest.IsolatedAsyncioTestCase):
     INFO = core.parse_link("https://t.me/c/5675326155/2")
 
     def setUp(self):
-        a.STORE.db.execute("DELETE FROM quota")
+        reset()
 
     async def fetch(self, readers, uid=1):
         self.opened = []
@@ -189,7 +197,7 @@ class PrivateChannel(unittest.IsolatedAsyncioTestCase):
         for _ in range(2):  # هر نوبت چرخشی باید Reader عضو را پیدا کند
             res = await self.fetch({"reader1": other, "reader2": member})
             self.assertEqual((res["max"], res["ttl"], res["size"]), (2, a.CFG.private_ttl, len(DATA)))
-        self.assertEqual(self.used(), 2 * len(DATA))
+        self.assertEqual(self.used(), len(DATA))  # همان لینک زنده: سهمیه دوباره کم نمی‌شود
 
     async def test_no_membership_left_or_deleted(self):
         for reader in (Member(channel(1)), Member(channel(5675326155, left=True))):
