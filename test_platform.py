@@ -377,7 +377,6 @@ class PanelLimits(unittest.IsolatedAsyncioTestCase):
     async def test_link_ttl_uses_counts_and_size_follow_settings(self):
         store = fresh()
         with mock.patch.object(a, "STORE", store):
-            store.grant("x", -1, 1)
             store.set_setting("public_ttl_hours", "2")
             self.assertEqual((await base.run())["ttl"], 7200)
             store.set_setting("private_ttl_minutes", "5")
@@ -1437,7 +1436,7 @@ class Engine(BotFlow):
                 return await super().download_media(msg, file)
 
         self.reader = Revoking()
-        self.s.grant(777, -1, 1, "reader1")
+        self.s.grant(777, -1, 1)
         self.assertIn("تأیید نشده", await self.say(self.mother, 5, "https://t.me/c/777/5"))
         link = self.s.one("SELECT * FROM links")
         self.assertEqual((link["state"], os.path.exists(link["path"]), tuple(self.used())), ("failed", False, (0, 0)))

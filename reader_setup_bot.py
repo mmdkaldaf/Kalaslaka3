@@ -2,14 +2,14 @@
 """SARFIX — راه‌اندازی و آزمایش اکانت‌های Reader (مرحله ۲، بخش ۱). فقط برای مالک.
 متغیرها: BOT_TOKEN, OWNER_ID, API_ID, API_HASH, TOKEN_ENCRYPTION_KEY (با /genkey بساز)
 دستورها: /genkey  /addreader  /readers  /join لینک_دعوت  /readtest لینک_پیام  /admins لینک_پیام"""
-import os, re, sys, json, time, logging, tempfile
+import os, re, sys, json, time, logging
 from contextlib import asynccontextmanager
 from cryptography.fernet import Fernet
 from telegram import Update
 from telegram.ext import (ApplicationBuilder, CommandHandler, MessageHandler,
                           ConversationHandler, ContextTypes, filters)
 from telethon import TelegramClient
-from telethon.sessions import StringSession, SQLiteSession
+from telethon.sessions import StringSession
 from telethon.errors import (SessionPasswordNeededError, PhoneCodeInvalidError, PhoneCodeExpiredError,
                              PasswordHashInvalidError, FloodWaitError, PhoneNumberInvalidError)
 from telethon.tl.types import Channel, ChannelParticipantsAdmins
@@ -38,57 +38,23 @@ def parse_link(text):
     return {"private": bool(private), "chat": int(cid) if private else name, "msg_id": int(mid)}
 
 
-DB = None  # Platform؛ سرویس اصلی با use_db تنظیم می‌کند
-
-
-def _file():
-    if not os.path.exists(FILE):
-        return {}
-    with open(FILE, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def env_readers():
-    """Readerهای تعریف‌شده در Variables: SESSION_STRING و READER_BLOBS. در دیتابیس و فایل نوشته نمی‌شوند."""
-    found = {}
-    session = os.environ.get("SESSION_STRING", "").strip()
-    if session and fernet:
-        found["reader_env"] = {"enc": fernet.encrypt(session.encode()).decode(), "id": None, "env": True}
+def load():
+    rd = {}
+    if os.path.exists(FILE):
+        with open(FILE, encoding="utf-8") as f:
+            rd = json.load(f)
     for part in os.environ.get("READER_BLOBS", "").split(","):  # پشتیبان: label=blob
         if "=" in part:
             k, v = part.strip().split("=", 1)
-            found[k] = {"enc": v, "id": None, "env": True}
-    return found
-
-
-def load():
-    rd = DB.stored_readers() if DB else _file()
-    for label, value in env_readers().items():
-        rd.setdefault(label, value)
+            rd.setdefault(k, {"enc": v, "id": None})
     return rd
 
 
 def save(rd):
-    rd = {k: v for k, v in rd.items() if not v.get("env")}
-    if DB:
-        DB.save_readers(rd)
-    tmp = FILE + ".tmp"  # آینه‌ی رمزشده برای برگشت به نسخه‌ی قبل
+    tmp = FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(rd, f, ensure_ascii=False)
     os.replace(tmp, FILE)
-
-
-def use_db(store):
-    """Readerهای readers.json را یک بار به دیتابیس می‌آورد (تکرارش بی‌اثر است)."""
-    global DB
-    DB = store
-    stored, old = store.stored_readers(), _file()
-    new = {k: v for k, v in old.items() if k not in stored}
-    if new:
-        store.save_readers({**new, **stored})
-        # ارتقا از نسخه‌ی قبل با یک Reader: کانال‌های تأییدشده‌ی قبلی به همان وصل می‌شوند
-        if not stored and len(new) == 1:
-            store.bind_unassigned(next(iter(new)))
 
 
 def next_label(rd):
@@ -195,7 +161,7 @@ async def _finish(update, ctx):
         return ConversationHandler.END
     label = next_label(rd)
     enc = fernet.encrypt(sess.encode()).decode()
-    rd[label] = {"enc": enc, "id": me.id, "name": me.first_name or "", "added": int(time.time())}
+    rd[label] = {"enc": enc, "id": me.id, "added": int(time.time())}
     save(rd)
     text = f"✅ {label} ثبت شد: {me.first_name or ''} (id {me.id})"
     if DATA != "/data":  # با Volume لازم نیست سشن رمزشده در تاریخچه‌ی گفت‌وگو بماند
@@ -248,53 +214,6 @@ async def cancel(update, ctx):
     return ConversationHandler.END
 
 
-# ---------------- افزودن با Session ----------------
-def session_from_file(data):
-    """فایل session تلتون (SQLite) را به رشته تبدیل می‌کند؛ فایل موقت فوراً پاک می‌شود."""
-    with tempfile.TemporaryDirectory() as folder:
-        path = os.path.join(folder, "upload.session")
-        with open(path, "wb") as f:
-            f.write(data)
-        try:
-            session = SQLiteSession(path)
-            try:
-                return StringSession.save(session)
-            finally:
-                session.close()
-        except Exception:
-            raise ValueError("این فایل session تلتون نیست.") from None
-
-
-async def add_session(session):
-    """نشست را آزمایش و رمزشده ذخیره می‌کند. خروجی: برچسب. متن خطاها هرگز شامل نشست نیست."""
-    if not fernet:
-        raise ValueError("اول TOKEN_ENCRYPTION_KEY را تنظیم کن.")
-    try:
-        parsed = StringSession(session.strip())
-        if not parsed.auth_key:
-            raise ValueError
-    except Exception:
-        raise ValueError("Session String معتبر نیست.") from None
-    client = TelegramClient(parsed, API_ID, API_HASH)
-    await client.connect()
-    try:
-        if not await client.is_user_authorized():
-            raise ValueError("این Session باطل شده یا وارد حساب نیست.")
-        me = await client.get_me()
-    finally:
-        await client.disconnect()
-    if me.bot:
-        raise ValueError("این Session متعلق به ربات است؛ حساب کاربری لازم است.")
-    rd = load()
-    if any(v.get("id") == me.id for v in rd.values()):
-        raise ValueError("این حساب قبلاً ثبت شده است.")
-    label = next_label(rd)
-    rd[label] = {"enc": fernet.encrypt(session.strip().encode()).decode(), "id": me.id,
-                 "name": me.first_name or "", "added": int(time.time())}
-    save(rd)
-    return label
-
-
 # ---------------- ابزارهای آزمایش ----------------
 @owner_only
 async def readers_cmd(update, ctx):
@@ -344,20 +263,11 @@ async def _resolve(c, info):
     return entity
 
 
-UNREGISTERED = "این کانال در «کانال‌های مجاز» ثبت و فعال نیست."
-
-
-def unregistered(info):
-    return bool(DB and info["private"] and not DB.any_grant(info["chat"]))
-
-
 @owner_only
 async def readtest(update, ctx):
     info = parse_link(" ".join(ctx.args))
     if not info:
         return await update.effective_chat.send_message("مثال: /readtest https://t.me/name/123  یا  https://t.me/c/123456/78")
-    if unregistered(info):
-        return await update.effective_chat.send_message(UNREGISTERED)
     label = ctx.args[1] if len(ctx.args) > 1 else None
     async with reader(label) as c:
         ent = await _resolve(c, info)
@@ -382,8 +292,6 @@ async def admins_cmd(update, ctx):
     info = parse_link(" ".join(ctx.args))
     if not info:
         return await update.effective_chat.send_message("مثال: /admins https://t.me/c/123456/78")
-    if unregistered(info):
-        return await update.effective_chat.send_message(UNREGISTERED)
     label = ctx.args[1] if len(ctx.args) > 1 else None
     async with reader(label) as c:
         ent = await _resolve(c, info)
