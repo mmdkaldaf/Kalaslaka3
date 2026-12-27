@@ -306,7 +306,7 @@ def job_view(job):
                             Btn(tx.t("btn.delete_link"), callback_data=f"dl:del:{jid}")])
         else:
             lines.append(tx.t("dl.no_link"))
-    buttons.append([Btn(tx.t("btn.my_downloads"), callback_data="dl:list:0")])
+    buttons.append([Btn(tx.t("btn.back"), callback_data="dl:list:0")])
     return "\n".join(lines), buttons
 
 

@@ -501,7 +501,7 @@ async def on_input(update, ctx, state):
             if amount <= 0:
                 raise core.UserError("مبلغ نامعتبر")
             ctx.user_data["ask"] = ("note", amount)
-            await update.message.reply_text(tx.t("wallet.ask_note"))
+            await show(update, tx.t("wallet.ask_note"), [back("w:home", tx.t("btn.cancel_input"))])
         elif kind == "note":
             if not b.STORE.setting("payment_info"):
                 raise core.UserError(tx.t("wallet.no_topup"))
@@ -511,7 +511,7 @@ async def on_input(update, ctx, state):
             if not 0 < amount <= b.STORE.withdrawable(bot_id, uid):
                 raise core.UserError("مبلغ نامعتبر یا بیشتر از درآمد است.")
             ctx.user_data["ask"] = ("dest", amount)
-            await update.message.reply_text(tx.t("wallet.ask_card"))
+            await show(update, tx.t("wallet.ask_card"), [back("w:home", tx.t("btn.cancel_input"))])
         elif kind == "dest":
             await b.submit_withdrawal(update, bot_id, uid, state[1], text)
         elif kind == "pnew":

@@ -184,5 +184,49 @@ class Editor(UiFlow):
         self.assertNotIn("g:gift", (await self.press(self.mother, 9, "w:home"))[1])
 
 
+class Guide(UiFlow):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.s.set_setting("rate_per_minute", "1000", 1)  # این تست‌ها صفحه‌های زیادی باز می‌کنند
+
+    async def test_welcome_and_every_tutorial_step(self):
+        self.assertIn("📚 آموزش", await self.say(self.mother, 9, "/start"))
+        self.assertIn("📚 آموزش", [k.text for row in bots.menu(0, 9).keyboard for k in row])
+        _, topics = await self.press(self.mother, 9, "tut:home")
+        self.assertEqual(len([d for d in topics if d.startswith("tut:")]), len(tx.TUTORIAL))
+        for topic, (_, steps) in tx.TUTORIAL.items():
+            for number, body in enumerate(steps, 1):
+                text, buttons = await self.press(self.mother, 9, f"tut:{topic}:{number}")
+                self.assertIn(f"قدم {number} از {len(steps)}", text)
+                self.assertIn(body, text)
+                self.assertTrue({"tut:home", "home"} <= set(buttons), buttons)
+        self.assertIn("آموزش", await self.say(self.mother, 9, "/tutorial"))
+
+    async def test_user_pages_have_back_and_main_menu(self):
+        for data in ("w:home", "w:tx:0", "w:subs", "plans", "acc:me", "acc:prefs", "tk:home", "dl:list:0", "g:agency",
+                     "g:invite", "w:wd"):
+            text, buttons = await self.press(self.mother, 9, data)
+            self.assertIn("home", buttons, data)
+        for name in ("download", "sub", "wallet", "invite", "agency", "history", "account", "prefs", "help",
+                     "support", "tutorial", "mybots"):
+            self.assertIn(f"m:{name}", (await self.press(self.mother, 9, "home"))[1])
+            text, buttons = await self.press(self.mother, 9, f"m:{name}")
+            self.assertTrue(text, name)
+            self.assertIn("home", buttons, name)
+
+    async def test_main_menu_cancels_pending_input(self):
+        self.s.set_setting("payment_info", "کارت", 1)
+        await self.press(self.mother, 9, "w:top")
+        await self.press(self.mother, 9, "home")
+        self.assertIn("t.me/name/123", await self.say(self.mother, 9, "100000"))
+
+    async def test_errors_say_how_to_fix(self):
+        for key in tx.SOLUTIONS:
+            self.assertIn("💡", tx.TEXTS[f"err.{key}"][2], key)
+        reply = await self.say(self.mother, 9, "https://t.me/+abcdefghijk")
+        self.assertIn("💡", reply)
+        self.assertIn("Copy Link", reply)
+
+
 if __name__ == "__main__":
     unittest.main()

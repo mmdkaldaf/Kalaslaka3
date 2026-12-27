@@ -166,13 +166,31 @@ def handler(fn):
         STORE.touch(tenant(ctx), uid, update.effective_user.first_name, update.effective_user.username)
         if fn.__name__ not in ("on_link", "on_media"):  # هر دستور یا دکمه‌ای انتظارِ ورودی متنی قبلی را لغو می‌کند
             ctx.user_data.pop("ask", None)
+        ask = ctx.user_data.get("ask")
         try:
             return await fn(update, ctx)
         except UserError as e:
-            await update.effective_chat.send_message(f"❌ {tx.error(e)}")
+            await update.effective_chat.send_message(f"❌ {tx.error(e)}", reply_markup=error_nav(update, ask))
         except (ValueError, IndexError, OverflowError):
-            await update.effective_chat.send_message(tx.t("err.bad_command"))
+            await update.effective_chat.send_message(tx.t("err.bad_command"), reply_markup=error_nav(update, ask))
+    wrapped.__wrapped__ = fn  # منوی درون‌پیامی بدون بررسی دوباره‌ی سقف درخواست صدا می‌زند
     return wrapped
+
+
+# ورودی‌های متنی پنل مدیریت
+ADMIN_INPUTS = ("p_", "e_", "bc_", "g_new", "g_cf", "g_camp", "g_percent", "g_acode", "t_staff", "t_note",
+                "t_find", "pnew", "pf", "adj")
+
+
+def error_nav(update, ask):
+    """دکمه‌های زیر پیام خطا: منوی اصلی پنل یا کاربر."""
+    import sarfix_users as users
+    q = update.callback_query
+    admin = q.data.startswith(users.ADMIN_PREFIXES) if q else bool(ask and ask[0].startswith(ADMIN_INPUTS))
+    if admin:
+        return InlineKeyboardMarkup([[Btn("↩️ بازگشت", callback_data="adm:home"),
+                                      Btn(users.MAIN_MENU, callback_data="adm:home")]])
+    return InlineKeyboardMarkup(users.user_nav([]))
 
 
 def need(permission=None):
@@ -261,14 +279,14 @@ async def start(update, ctx):
 
 @handler
 async def help_cmd(update, ctx):
-    await update.message.reply_text(tx.t("start.help"))
+    from sarfix_users import show
+    await show(update, tx.t("start.help"), [])
 
 
 @handler
 async def download_hint(update, ctx):
-    await update.message.reply_text(
-        tx.t("dl.send_link"),
-        reply_markup=InlineKeyboardMarkup([[Btn(tx.t("btn.my_downloads"), callback_data="dl:list:0")]]))
+    from sarfix_users import show
+    await show(update, tx.t("dl.send_link"), [[Btn(tx.t("btn.my_downloads"), callback_data="dl:list:0")]])
 
 
 @handler
@@ -282,19 +300,17 @@ async def quota_cmd(update, ctx):
         remain = max(0, s["volume_bytes"] - s["used_bytes"] - s["reserved_bytes"])
         lines.append(tx.t("wallet.quota_sub", title=s["title"], left=core.human_bytes(remain), days=days))
     text = tx.t("wallet.quota", left=core.human_bytes(left), total=core.human_bytes(daily), lines="\n".join(lines))
-    buttons = InlineKeyboardMarkup([[Btn(tx.t("btn.buy_plan"), callback_data="plans")]])
-    await update.message.reply_text(text.strip(), reply_markup=buttons)
+    from sarfix_users import show
+    await show(update, text.strip(), [[Btn(tx.t("btn.buy_plan"), callback_data="plans")]])
 
 
 @handler
 async def plans_cmd(update, ctx):
+    from sarfix_users import show
     bot_id = tenant(ctx)
-    if update.callback_query:
-        await update.callback_query.answer()
     rows = [[Btn(tx.t("btn.plan_row", title=p["title"], days=p["days"], price=money(STORE.price_for(bot_id, p))),
                  callback_data=f"buy:{p['id']}:{STORE.price_for(bot_id, p)}")] for p in STORE.sellable_plans()]
-    await update.effective_chat.send_message(tx.t("wallet.plans" if rows else "wallet.no_plans"),
-                                             reply_markup=InlineKeyboardMarkup(rows) if rows else None)
+    await show(update, tx.t("wallet.plans" if rows else "wallet.no_plans"), rows)
 
 
 @handler
@@ -305,7 +321,8 @@ async def buy_cmd(update, ctx):
         raise UserError("پلن پیدا نشد؛ /plans")
     code = ctx.args[1] if len(ctx.args) > 1 else None
     pid = STORE.buy(bot_id, uid, plan["id"], f"cmd:{bot_id}:{uid}:{update.message.message_id}", code=code)
-    await update.message.reply_text(tx.t("wallet.bought") + " /quota")
+    from sarfix_users import show
+    await show(update, tx.t("wallet.bought") + " /quota", [])
     import sarfix_notify as notices
     await notices.receipt(pid)
 
@@ -433,18 +450,25 @@ async def bot_panel(update, ctx, row):
 async def mybots(update, ctx):
     if tenant(ctx):
         return
+    from sarfix_users import user_nav
+    if update.callback_query:
+        await update.callback_query.answer()
     rows = STORE.q("SELECT * FROM bots WHERE owner_id = ?", update.effective_user.id)
     for row in rows:
         await bot_panel(update, ctx, row)
-    await update.message.reply_text(tx.t("bots.howto"))
+    await update.effective_message.reply_text(tx.t("bots.howto"), reply_markup=InlineKeyboardMarkup(user_nav([])))
 
 
 @handler
 async def manage(update, ctx):
     if tenant(ctx):
         row = STORE.own_bot(tenant(ctx), update.effective_user.id)
+        from sarfix_users import user_nav
+        if update.callback_query:
+            await update.callback_query.answer()
         await bot_panel(update, ctx, row)
-        await update.message.reply_text(tx.t("bots.manage"))
+        await update.effective_message.reply_text(tx.t("bots.manage"),
+                                                  reply_markup=InlineKeyboardMarkup(user_nav([])))
 
 
 @handler
@@ -823,19 +847,20 @@ def add_handlers(application, bot_id):
     import sarfix_broadcast as broadcast
     import sarfix_notify as notices
     import sarfix_editor as editor
+    import sarfix_tutorial as tutorial
     application.bot_data["tenant"] = bot_id
     priv = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
     if bot_id == 0:
         rs.register(application)  # ورود Reader فقط در ربات مادر؛ کد و رمز هرگز به ربات فرزند داده نمی‌شود
 
     commands = {
-        "start": start, "help": help_cmd, "quota": quota_cmd, "plans": plans_cmd, "buy": buy_cmd,
+        "start": start, "help": help_cmd, "tutorial": tutorial.tutorial_cmd, "quota": quota_cmd, "plans": plans_cmd, "buy": buy_cmd,
         "wallet": finance.wallet_cmd, "topup": topup_cmd, "invite": growth.invite_cmd, "agency": growth.agency_cmd,
         "withdraw": withdraw_cmd, "history": downloads.history_cmd, "welcome": welcome_cmd, "price": price_cmd,
         "botname": botname_cmd, "support": support.support_cmd, "account": users.account_cmd, "prefs": users.prefs_cmd}
     buttons = {"download": download_hint, "sub": quota_cmd, "wallet": finance.wallet_cmd, "invite": growth.invite_cmd,
                "agency": growth.agency_cmd, "history": downloads.history_cmd, "help": help_cmd,
-               "support": support.support_cmd, "manage": manage, "account": users.account_cmd, "prefs": users.prefs_cmd}
+               "support": support.support_cmd, "tutorial": tutorial.tutorial_cmd, "manage": manage, "account": users.account_cmd, "prefs": users.prefs_cmd}
     if bot_id == 0:
         commands.update({
             "newbot": newbot, "bots": mybots, "admin": admin_cmd, "plans_admin": plans_admin, "addplan": addplan,
@@ -847,6 +872,7 @@ def add_handlers(application, bot_id):
             "settings": settings_cmd, "setlog": setlog_cmd, "broadcast": broadcast_cmd, "backup": backup_cmd,
             "finduser": users.finduser_cmd, "note": users.note_cmd, "addadmin": users.addadmin_cmd})
         buttons["mybots"] = mybots
+    application.bot_data["menu"] = buttons
     for name, fn in commands.items():
         application.add_handler(CommandHandler(name, fn, filters=priv))
     for pattern, fn in ((r"^(buy|pay|code):", finance.on_purchase), (r"^w:", finance.on_wallet),
@@ -855,7 +881,8 @@ def add_handlers(application, bot_id):
                         (r"^plans$", plans_cmd), (r"^tk:", support.on_user), (r"^ta:", support.on_staff),
                         (r"^bc:", broadcast.on_broadcast), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),
                         (r"^rep:", on_report), (r"^dl:", downloads.on_download), (r"^tog:", toggle_bot),
-                        (r"^acc:", users.on_account), (r"^adm:", users.on_admin), (r"^ed:", editor.on_editor)):
+                        (r"^acc:", users.on_account), (r"^adm:", users.on_admin), (r"^ed:", editor.on_editor),
+                        (r"^tut:", tutorial.on_tutorial), (r"^(home$|m:)", tutorial.on_home)):
         application.add_handler(CallbackQueryHandler(fn, pattern=pattern))
     application.add_error_handler(on_error)
     for name, fn in buttons.items():

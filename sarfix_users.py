@@ -26,14 +26,24 @@ ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:")
 MAIN_MENU = "🏠 منوی اصلی"
 
 
+def user_nav(buttons, back_to="home"):
+    """«بازگشت» (اگر صفحه خودش ندارد) و «منوی اصلی» برای صفحه‌های کاربر."""
+    flat = [x for row in buttons for x in row]
+    backs = ("↩️", "انصراف", tx.t("btn.back"), tx.t("btn.cancel_input"))
+    extra = [] if any(mark in x.text for x in flat for mark in backs) else \
+        [Btn(tx.t("btn.back"), callback_data=back_to)]
+    return list(buttons) + [extra + [Btn(tx.t("btn.main_menu"), callback_data="home")]]
+
+
 def with_nav(update, buttons):
-    """هر صفحه‌ی پنل «بازگشت» و «منوی اصلی» دارد."""
+    """هر صفحه «بازگشت» و «منوی اصلی» دارد."""
     q = update.callback_query
-    if not buttons or (q and q.data == "adm:home"):
+    if q and q.data in ("adm:home", "home"):
         return buttons
     flat = [x for row in buttons for x in row]
-    if not any((x.callback_data or "").startswith(ADMIN_PREFIXES) for x in flat):
-        return buttons
+    if not (any((x.callback_data or "").startswith(ADMIN_PREFIXES) for x in flat)
+            or (q and q.data.startswith(ADMIN_PREFIXES))):
+        return user_nav(buttons)
     extra = []
     if not any("↩️" in x.text or "انصراف" in x.text for x in flat):
         extra.append(Btn("↩️ بازگشت", callback_data="adm:home"))
