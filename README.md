@@ -141,7 +141,7 @@ SQLite و فایل‌ها روی Volume مسیر `/data`، وب‌سرور aioht
 
 ```
 pip install -r requirements.txt
-for t in test_core test_app test_platform test_security test_deploy test_ui; do python $t.py; done
+for t in test_core test_app test_platform test_security test_deploy test_ui test_part2; do python $t.py; done
 ```
 
 تست‌ها Bot API و Reader ساختگی دارند و جای آزمایش واقعی در تلگرام را نمی‌گیرند.
