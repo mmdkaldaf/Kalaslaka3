@@ -242,6 +242,9 @@ async def start(update, ctx):
     welcome = STORE.bot(bot_id)["welcome"] if bot_id else None
     await update.message.reply_text(welcome or "👋 به SARFIX خوش آمدی! لینک یک پیام تلگرام را بفرست تا لینک دانلود "
                                     "مستقیم موقت بگیری.", reply_markup=menu(bot_id, uid))
+    import sarfix_commands as cmds
+    if uid in cmds.privileged(bot_id):  # منوی «/» مدیر پیش از اولین /start قابل تنظیم نیست
+        await cmds.sync_chat(ctx.application, bot_id, uid)
 
 
 @handler
@@ -456,6 +459,8 @@ async def newbot(update, ctx):
     bot_id = STORE.add_bot(uid, me.id, me.username, rs.fernet.encrypt(token.encode()).decode())
     STORE.audit(uid, "newbot", bot_id)
     ok = await start_child(bot_id)
+    import sarfix_commands as cmds
+    await cmds.sync_chat(ctx.application, 0, uid)
     await update.effective_chat.send_message(
         f"✅ ربات @{me.username} ثبت شد (#{bot_id})" + (" و روشن است." if ok else "؛ ولی روشن نشد."))
 
@@ -871,6 +876,8 @@ async def start_child(bot_id):
             log.error("child bot %s failed to start: %s", bot_id, type(e).__name__)
             return False
         CHILDREN[bot_id] = child
+        import sarfix_commands as cmds
+        await cmds.sync(child, bot_id)
         return True
 
 
@@ -900,6 +907,8 @@ async def post_init(application):
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", CFG.port).start()
     CHILDREN[0] = application
+    import sarfix_commands as cmds
+    await cmds.sync(application, 0)
     await start_children()
     application.bot_data["runner"] = runner
     await downloads.resume()

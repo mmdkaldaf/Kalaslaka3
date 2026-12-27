@@ -276,3 +276,6 @@ async def on_admin(update, ctx):
     else:  # a
         view = member_view(int(args[0]))
     await show(update, *view)
+    if action in ("role", "perm", "delok"):  # منوی «/» آن مدیر با دسترسی تازه یکی شود
+        import sarfix_commands as cmds
+        await cmds.sync_chat(ctx.application, 0, int(args[0]))
