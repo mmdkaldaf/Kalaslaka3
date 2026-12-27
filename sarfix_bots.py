@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """SARFIX — رابط تلگرام: ربات مادر، ربات‌های فرزند، مدیریت، صف پیام همگانی و پشتیبان‌گیری."""
 import os, re, time, shutil, sqlite3, asyncio, logging
+from contextlib import asynccontextmanager
 from aiohttp import web
 from telegram import Bot, Update, InlineKeyboardButton as Btn, InlineKeyboardMarkup, ReplyKeyboardMarkup
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
+from telethon import TelegramClient
 from telethon.errors import RPCError
+from telethon.sessions import StringSession
 from telegram.ext import (ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler,
                           ContextTypes, filters)
 
@@ -29,6 +32,8 @@ RUNNING = {}    # job_id -> (bot_id, user_id, task)
 _hits = {}
 _pruned = [0.0]
 _children_lock = asyncio.Lock()  # دو راه‌اندازی هم‌زمان یک توکن یعنی دو polling
+_mtproto = {}   # bot_id -> TelegramClient؛ ورود دوباره برای هر فایل FloodWait می‌آورد
+_mtproto_lock = asyncio.Lock()
 
 DOWNLOAD, SUB, WALLET, INVITE, AGENCY, HISTORY, HELP, SUPPORT, MYBOTS, MANAGE = (
     "⬇️ دانلود", "📦 اشتراک من", "💰 کیف پول", "🎁 دعوت دوستان", "🤝 نمایندگی", "🕘 تاریخچه",
@@ -266,6 +271,27 @@ async def notify(bot_id, user_id, text):
             pass
 
 
+@asynccontextmanager
+async def bot_reader(bot_id):
+    """خود ربات از راه MTProto، برای دریافت فایل‌های ارسالی کاربر (Bot API بالای 20MB را نمی‌دهد)."""
+    application = CHILDREN.get(bot_id)
+    if not application:
+        raise UserError("ربات خاموش است.")
+    async with _mtproto_lock:
+        client = _mtproto.get(bot_id)
+        if not client:
+            client = _mtproto[bot_id] = TelegramClient(StringSession(), rs.API_ID, rs.API_HASH, receive_updates=False)
+        if not client.is_connected():
+            await client.start(bot_token=application.bot.token)
+    yield client
+
+
+async def close_reader(bot_id):
+    client = _mtproto.pop(bot_id, None)
+    if client:
+        await client.disconnect()
+
+
 # ---------------- کاربر ----------------
 @handler
 async def start(update, ctx):
@@ -392,14 +418,18 @@ async def on_link(update, ctx):
 
 @handler
 async def on_media(update, ctx):
-    """عکس، ویدئو و فایل فقط وقتی پذیرفته می‌شود که تیکت یا پیام همگانی منتظرش باشد."""
+    """فایل ارسالی یا فورواردشده لینک دانلود می‌گیرد، مگر تیکت یا پیام همگانی منتظرش باشد."""
     import sarfix_broadcast as broadcast
+    import sarfix_downloads as downloads
     import sarfix_support as support
     ask = ctx.user_data.get("ask")
-    if not ask or not ask[0].startswith(("t_", "bc_")):
-        return await update.message.reply_text(tx.t("dl.media"))
-    ctx.user_data.pop("ask")
-    await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
+    if ask and ask[0].startswith(("t_", "bc_")):
+        ctx.user_data.pop("ask")
+        return await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
+    if update.message.has_protected_content:
+        raise UserError(app_core.REASON_TEXT["protected"])
+    await downloads.enqueue(ctx.bot, tenant(ctx), update.effective_user.id,
+                            downloads.upload_info(update.message.message_id))
 
 
 @handler
@@ -888,7 +918,9 @@ def add_handlers(application, bot_id):
     for name, fn in buttons.items():
         application.add_handler(MessageHandler(MenuButton(name) & priv, fn))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & priv, on_link))
-    application.add_handler(MessageHandler((filters.PHOTO | filters.VIDEO | filters.Document.ALL) & priv, on_media))
+    media = (filters.PHOTO | filters.VIDEO | filters.Document.ALL | filters.AUDIO | filters.VOICE |
+             filters.ANIMATION | filters.VIDEO_NOTE)
+    application.add_handler(MessageHandler(media & priv, on_media))
 
 
 def build(token, bot_id):
@@ -923,6 +955,7 @@ async def stop_child(bot_id):
             await child.updater.stop()
             await child.stop()
             await child.shutdown()
+        await close_reader(bot_id)
 
 
 async def start_children():
@@ -965,6 +998,7 @@ async def post_stop(application):
 
 async def post_shutdown(application):
     CHILDREN.pop(0, None)
+    await close_reader(0)
     for bot_id in list(CHILDREN):
         await stop_child(bot_id)
     if "runner" in application.bot_data:
