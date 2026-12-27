@@ -16,9 +16,10 @@ show, date = users.show, users.date
 KINDS = {"topup": "افزایش کیف پول", "purchase": "خرید اشتراک", "refund": "بازپرداخت", "adjust": "اصلاح حساب",
          "markup": "درآمد فروش ربات", "gift": "کد هدیه", "withdraw": "برداشت", "withdraw_rejected": "برگشت برداشت"}
 STATUS = {"pending": "در انتظار", "approved": "تأیید شد", "rejected": "رد شد", "cancelled": "لغو شد",
+          "waiting": "منتظر پرداخت", "expired": "منقضی شد",
           "paid": "پرداخت شد", "refunded": "بازپرداخت شد", "active": "فعال"}
 # مجوز لازم هر صفحه‌ی مدیر
-NEEDS = {"pc": "plans.manage", **{a: "finance.view" for a in ("tq", "t", "wq", "w", "sales", "p", "report", "ux")},
+NEEDS = {"pc": "plans.manage", **{a: "finance.view" for a in ("tq", "t", "tr", "wq", "w", "sales", "p", "report", "ux")},
          **{a: "finance.approve" for a in ("tc", "ty", "wc", "wy", "adj", "adjy")},
          **{a: "finance.refund" for a in ("rf", "rfy")},
          **{a: "plans.manage" for a in ("plans", "pl", "pf", "pact", "pdel", "pdely", "pnew",
@@ -114,24 +115,117 @@ async def on_purchase(update, ctx):
     await notices.receipt(pid)
 
 
+# ---------------- شارژ کیف پول ----------------
+INVOICE_MINUTES = 30
+
+
+def methods():
+    """روش‌هایی که تنظیم‌شان کامل است."""
+    found = []
+    if b.STORE.setting("card_number") and b.STORE.setting("card_holder"):
+        found.append("card")
+    if b.STORE.setting("payment_info"):
+        found.append("other")
+    return found
+
+
+def topup_amount(text):
+    amount = number(text)
+    low, high = int(b.STORE.setting("min_topup") or 0), int(b.STORE.setting("max_topup") or 0)
+    if amount <= 0:
+        raise core.UserError("مبلغ نامعتبر")
+    if amount < low or (high and amount > high):
+        raise core.UserError(f"مبلغ خارج از بازه است.{limits_text()}")
+    return amount
+
+
+def limits_text():
+    low, high = int(b.STORE.setting("min_topup") or 0), int(b.STORE.setting("max_topup") or 0)
+    return (f"\nحداقل: {b.money(low)}" if low else "") + (f"\nحداکثر: {b.money(high)}" if high else "")
+
+
+def methods_view(amount):
+    buttons = [[Btn(tx.t(f"btn.method_{m}"), callback_data=f"w:m:{m}:{amount}")] for m in methods()]
+    return tx.t("wallet.method", amount=b.money(amount)), buttons + [back("w:top", tx.t("btn.back"))]
+
+
+async def start_topup(update, ctx, amount=None):
+    """صفحه‌ی مبلغ (یا اگر مبلغ داده شده، انتخاب روش)."""
+    if not methods():
+        raise core.UserError(tx.t("wallet.no_topup"))
+    if amount is not None:
+        return await show(update, *methods_view(topup_amount(amount)))
+    await ask(update, ctx, ("top",), tx.t("wallet.ask_amount", range=limits_text()), "w:home")
+
+
+def invoice_view(r):
+    deadline = time.strftime("%H:%M", time.gmtime(r["expires_at"] + b.CFG.tz_min * 60))
+    values = dict(number=r["id"], amount=b.money(r["amount"]), deadline=deadline,
+                  rules=b.STORE.setting("payment_rules"))
+    if r["method"] == "card":
+        text = tx.t("wallet.invoice_card", card=b.STORE.setting("card_number"),
+                    holder=b.STORE.setting("card_holder"), **values)
+    else:
+        text = tx.t("wallet.invoice_other", info=b.STORE.setting("payment_info"), **values)
+    return text, [[Btn(tx.t("btn.paid"), callback_data=f"w:paid:{r['id']}")],
+                  [Btn(tx.t("wallet.cancel_topup", number=r["id"]), callback_data=f"w:cx:{r['id']}")],
+                  back("w:home", tx.t("btn.back"))]
+
+
+async def receive_receipt(update, ctx, topup_id):
+    """متن کد پیگیری، عکس یا فایل رسید."""
+    import sarfix_support as support
+    msg = update.message
+    bot_id, uid = b.tenant(ctx), update.effective_user.id
+    media, note = None, msg.text or msg.caption or ""
+    if not msg.text:
+        found = support.media_of(msg)  # سقف حجم همان پیوست تیکت
+        if not found or found[0] == "video":
+            raise core.UserError("رسید باید عکس، فایل یا کد پیگیری باشد.")
+        item = msg.photo[-1] if msg.photo else msg.document
+        media = (*found, item.file_unique_id)
+    elif len(note.strip()) < 4:
+        raise core.UserError("رسید باید عکس، فایل یا کد پیگیری باشد.")
+    r = b.STORE.submit_receipt(topup_id, bot_id, uid, note, media)
+    ctx.user_data.pop("ask", None)
+    await show(update, tx.t("wallet.topup_sent", number=topup_id),
+               [back("w:pays", tx.t("btn.pays")), back("w:home", tx.t("btn.wallet"))])
+    await b.notify_staff("finance.approve", f"💳 رسید شارژ #{topup_id} از کاربر {uid} (ربات {bot_id}): "
+                                            f"{b.money(r['amount'])}\nپنل ← 💳 مالی ← 📥 واریزها\n"
+                                            f"/ok_topup {topup_id}  یا  /no_topup {topup_id}")
+
+
+async def send_receipt(update, ctx, rid):
+    import sarfix_support as support
+    r = b.STORE.one("SELECT * FROM topups WHERE id = ?", rid)
+    if not r or not r["receipt_file"]:
+        raise core.UserError("رسید پیدا نشد.")
+    await support.send_file(ctx.bot, update.effective_chat.id,
+                            {"file_bot": r["bot_id"], "file_id": r["receipt_file"], "media_type": r["receipt_type"]},
+                            caption=f"رسید واریز #{rid} · {b.money(r['amount'])} · کاربر {r['user_id']}")
+
+
 # ---------------- کیف پول کاربر ----------------
 def wallet_view(bot_id, uid):
-    info = b.STORE.setting("payment_info")
-    extra = tx.t("wallet.how_to_pay", info=info) if info else "\n" + tx.t("wallet.no_topup")
+    ready = methods()
+    extra = tx.t("wallet.how_to_pay", info=b.STORE.setting("payment_info")) if ready else "\n" + tx.t("wallet.no_topup")
     text = tx.t("wallet.home", balance=b.money(b.STORE.balance(bot_id, uid)),
                 earnings=b.money(b.STORE.balance(bot_id, uid, "earnings")), extra=extra)
     calls = {"btn.topup": "w:top", "btn.tx": "w:tx:0", "btn.pays": "w:pays", "btn.subs": "w:subs",
              "btn.plans": "plans", "btn.withdraw": "w:wd", "btn.gift": "g:gift"}
-    if not info:
+    if not ready:
         del calls["btn.topup"]
     return text, tx.arrange("wallet", {k: Btn(tx.t(k), callback_data=data) for k, data in calls.items()})
 
 
 def payments_view(bot_id, uid):
+    b.STORE.expire_invoices()
     rows = b.STORE.q("SELECT * FROM topups WHERE bot_id = ? AND user_id = ? ORDER BY id DESC LIMIT 8", bot_id, uid)
     lines = [f"#{r['id']} · {b.money(r['amount'])} · {STATUS[r['status']]} · {date(r['created_at'])}" for r in rows]
     buttons = [[Btn(tx.t("wallet.cancel_topup", number=r["id"]), callback_data=f"w:cx:{r['id']}")]
-               for r in rows if r["status"] == "pending"]
+               for r in rows if r["status"] in ("pending", "waiting")]
+    buttons = [[Btn(tx.t("btn.send_receipt", number=r["id"]), callback_data=f"w:paid:{r['id']}")]
+               for r in rows if r["status"] == "waiting"] + buttons
     return (tx.t("wallet.pays", lines="\n".join(lines) or tx.t("wallet.none")),
             buttons + [back("w:home", tx.t("btn.back"))])
 
@@ -162,9 +256,22 @@ async def on_wallet(update, ctx):
     _, action, *args = q.data.split(":")
     bot_id, uid = b.tenant(ctx), update.effective_user.id
     if action == "top":
-        if not b.STORE.setting("payment_info"):
+        if not methods():
             return await q.answer(tx.t("wallet.no_topup")[:200], show_alert=True)
-        return await ask(update, ctx, ("top",), tx.t("wallet.ask_amount"), "w:home")
+        return await start_topup(update, ctx)
+    if action in ("m", "paid"):
+        try:
+            if action == "m":
+                if args[0] not in methods():
+                    raise core.UserError(tx.t("wallet.no_topup"))
+                tid = b.STORE.new_invoice(bot_id, uid, topup_amount(args[1]), args[0], INVOICE_MINUTES)
+                return await show(update, *invoice_view(b.STORE.invoice(tid, bot_id, uid)))
+            tid = int(args[0])
+            b.STORE.invoice_paid(tid, bot_id, uid)
+        except core.UserError:
+            await q.answer()
+            raise
+        return await ask(update, ctx, ("receipt", tid), tx.t("wallet.ask_receipt", number=tid), "w:pays")
     if action == "wd":
         earned = b.STORE.withdrawable(bot_id, uid)
         if earned <= 0 or earned < int(b.STORE.setting("min_withdraw")):
@@ -223,14 +330,18 @@ def request_view(actor, table, rid, confirm=None):
     top = table == "topups"
     d, c, y, q = ("t", "tc", "ty", "tq") if top else ("w", "wc", "wy", "wq")
     text = (f"{'واریز' if top else 'برداشت'} #{rid}\n{b.money(r['amount'])} · ربات {r['bot_id']} · کاربر {r['user_id']}\n"
-            f"{'کد پیگیری: ' + (r['note'] or '—') if top else 'مقصد: ' + r['destination']}\n"
+            f"{'کد پیگیری / توضیح: ' + (r['note'] or '—') if top else 'مقصد: ' + r['destination']}\n"
             f"ثبت: {date(r['created_at'])} · {STATUS[r['status']]}")
     if r["decided_by"]:
         text += f" توسط {r['decided_by']} در {date(r['decided_at'])}"
     buttons = []
+    if top and r["method"]:
+        text += f"\nروش: {'کارت‌به‌کارت' if r['method'] == 'card' else 'روش دیگر'}"
+    if top and r["receipt_file"] and confirm is None:
+        buttons.append([Btn("🧾 دیدن رسید", callback_data=f"fin:tr:{rid}")])
     if r["status"] == "pending" and b.can(actor, "finance.approve"):
         if confirm is None:
-            buttons = [[Btn("✅ تأیید" if top else "✅ واریز کردم", callback_data=f"fin:{c}:{rid}:1"),
+            buttons += [[Btn("✅ تأیید" if top else "✅ واریز کردم", callback_data=f"fin:{c}:{rid}:1"),
                         Btn("❌ رد", callback_data=f"fin:{c}:{rid}:0")]]
         else:
             text += f"\n\n{'تأیید' if confirm == '1' else 'رد'} نهایی؟"
@@ -382,6 +493,9 @@ async def on_finance(update, ctx):
         return await q.answer("مجوز این کار را نداری.", show_alert=True)
     ints = [int(x) for x in args if x.lstrip("-").isdigit()]
     try:
+        if action == "tr":
+            await send_receipt(update, ctx, ints[0])
+            return await q.answer()
         if action == "tq":
             view = queue_view("topups", "tq", "t", "📥 واریز", max(0, ints[0]))
         elif action == "wq":
@@ -497,15 +611,9 @@ async def on_input(update, ctx, state):
                 raise core.UserError("کد تخفیف نامعتبر است.")
             await show(update, *confirm_view(bot_id, uid, state[1], text))
         elif kind == "top":
-            amount = number(text)
-            if amount <= 0:
-                raise core.UserError("مبلغ نامعتبر")
-            ctx.user_data["ask"] = ("note", amount)
-            await show(update, tx.t("wallet.ask_note"), [back("w:home", tx.t("btn.cancel_input"))])
-        elif kind == "note":
-            if not b.STORE.setting("payment_info"):
-                raise core.UserError(tx.t("wallet.no_topup"))
-            await b.submit_topup(update, bot_id, uid, state[1], text)
+            await show(update, *methods_view(topup_amount(text)))
+        elif kind == "receipt":
+            await receive_receipt(update, ctx, state[1])
         elif kind == "wd":
             amount = number(text)
             if not 0 < amount <= b.STORE.withdrawable(bot_id, uid):

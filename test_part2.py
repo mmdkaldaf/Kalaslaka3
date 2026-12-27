@@ -238,5 +238,103 @@ class Account(Bots):
         self.assertIn("ثبت نشد", await self.say(self.mother, 5, "🏠 منوی اصلی"))
 
 
+class TopUp(Bots):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.s.set_setting("card_number", "6037-9911-2222-3333")
+        self.s.set_setting("card_holder", "علی رضایی")
+
+    async def invoice(self, amount=50000, uid=5, app=None):
+        app = app or self.mother
+        await self.say(app, uid, "/start")
+        await self.press(app, uid, "w:top")
+        screen = await self.say(app, uid, str(amount))
+        self.assertIn("روش", screen)
+        return await self.press(app, uid, f"w:m:card:{amount}")
+
+    def status(self, tid=1):
+        return self.s.one("SELECT status FROM topups WHERE id = ?", tid)["status"]
+
+    async def test_full_flow_with_photo_receipt_and_no_double_charge(self):
+        screen, buttons = await self.invoice()
+        for part in ("6037-9911-2222-3333", "علی رضایی", "۳۰ دقیقه", "رسید"):
+            self.assertIn(part, screen)
+        for data in ("w:paid:1", "w:cx:1", "w:home", "home"):
+            self.assertIn(data, buttons)
+        self.assertEqual(self.status(), "waiting")
+        await self.press(self.mother, 1, "fin:ty:1:1")  # بدون رسید قابل تأیید نیست
+        self.assertEqual(self.s.balance(0, 5), 0)
+        await self.press(self.mother, 5, "w:paid:1")
+        await self.send_file(self.mother, 5, photo=[{"file_id": "p", "file_unique_id": "pu",
+                                                  "width": 1, "height": 1}])
+        self.assertEqual(self.status(), "pending")
+        self.assertIn("fin:tr:1", (await self.press(self.mother, 1, "fin:t:1"))[1])
+        tp.FakeTelegram.calls.clear()
+        await self.press(self.mother, 1, "fin:tr:1")
+        self.assertIn("sendPhoto", [c[1] for c in tp.FakeTelegram.calls])
+        await self.press(self.mother, 1, "fin:ty:1:1")
+        await self.press(self.mother, 1, "fin:ty:1:1")
+        await self.say(self.mother, 1, "/ok_topup 1")
+        self.assertEqual(self.s.balance(0, 5), 50000)
+        self.assertTrue(any(str(c[2].get("chat_id")) == "5" and "تأیید شد" in c[2].get("text", "")
+                            for c in tp.FakeTelegram.calls))
+
+    async def test_reject_notifies_and_does_not_charge(self):
+        await self.invoice()
+        await self.press(self.mother, 5, "w:paid:1")
+        await self.say(self.mother, 5, "TRK-100")
+        tp.FakeTelegram.calls.clear()
+        await self.press(self.mother, 1, "fin:ty:1:0")
+        self.assertEqual((self.status(), self.s.balance(0, 5)), ("rejected", 0))
+        self.assertTrue(any(str(c[2].get("chat_id")) == "5" and "رد شد" in c[2].get("text", "")
+                            for c in tp.FakeTelegram.calls))
+
+    async def test_limits_and_deadline(self):
+        self.s.set_setting("min_topup", "10000")
+        self.s.set_setting("max_topup", "90000")
+        await self.say(self.mother, 5, "/start")
+        await self.press(self.mother, 5, "w:top")
+        for bad in ("9999", "90001"):
+            self.assertIn("حداقل: 10,000", await self.say(self.mother, 5, bad))
+        self.assertIn("روش", await self.say(self.mother, 5, "10000"))
+        self.assertIn("خارج از بازه", (await self.press(self.mother, 5, "w:m:card:5"))[0])
+        await self.press(self.mother, 5, "w:m:card:10000")
+        self.s.db.execute("UPDATE topups SET expires_at = 1")
+        self.assertIn("مهلت", (await self.press(self.mother, 5, "w:paid:1"))[0])
+        self.assertEqual(self.status(), "expired")
+
+    async def test_receipt_reuse_and_foreign_invoice_rejected(self):
+        await self.invoice()
+        await self.press(self.mother, 5, "w:paid:1")
+        await self.say(self.mother, 5, "TRK-7")
+        await self.invoice(uid=6)
+        await self.press(self.mother, 6, "w:paid:1")
+        self.assertEqual(self.status(), "pending")
+        await self.press(self.mother, 6, "w:paid:2")
+        self.assertIn("قبلاً", await self.say(self.mother, 6, "TRK-7"))
+        self.assertEqual(self.status(2), "waiting")
+
+    async def test_child_bot_receipt_and_settings_owner_only(self):
+        await self.create()
+        child = bots.CHILDREN[1]
+        await self.invoice(app=child)
+        await self.press(child, 5, "w:paid:1")
+        await self.send_file(child, 5)
+        tp.FakeTelegram.calls.clear()
+        await self.press(self.mother, 1, "fin:tr:1")
+        self.assertIn("sendDocument", [c[1] for c in tp.FakeTelegram.calls])
+        import sarfix_panel as panel
+        import sarfix_core as core
+        for key in ("card_number", "card_holder", "payment_info"):
+            with self.assertRaises(core.UserError):
+                panel.may_set(70, key)
+        with self.assertRaises(core.UserError):
+            self.s.set_setting("card_number", "123")
+
+
+for _name in [n for n in dir(Bots) if n.startswith("test_")]:
+    setattr(TopUp, _name, None)
+
+
 if __name__ == "__main__":
     unittest.main()

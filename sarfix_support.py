@@ -36,7 +36,7 @@ def media_of(message):
     return kind, item.file_id
 
 
-async def send_file(bot, chat_id, m):
+async def send_file(bot, chat_id, m, caption=None):
     """file_id فقط برای همان رباتی معتبر است که فایل را گرفته؛ برای ربات دیگر دوباره بارگذاری می‌شود."""
     source = b.CHILDREN.get(m["file_bot"])
     if not source:
@@ -46,7 +46,7 @@ async def send_file(bot, chat_id, m):
         data = bytes(await (await source.bot.get_file(item)).download_as_bytearray())
         name = {"photo": "photo.jpg", "video": "video.mp4", "document": "attachment"}[m["media_type"]]
         item = InputFile(data, filename=name)
-    await getattr(bot, f"send_{m['media_type']}")(chat_id, item, caption=tx.t("support.attachment", number=m["ticket_id"]))
+    await getattr(bot, f"send_{m['media_type']}")(chat_id, item, caption=caption or tx.t("support.attachment", number=m["ticket_id"]))
 
 
 # ---------------- نما ----------------

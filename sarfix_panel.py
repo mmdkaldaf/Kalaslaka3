@@ -384,8 +384,8 @@ def errors_view(page):
 def may_set(actor, key):
     if key not in conf.SPECS:
         raise core.UserError("تنظیم ناشناخته")
-    if key == "payment_info" and actor != b.rs.OWNER_ID:  # مقصد پول کاربران
-        raise core.UserError("راهنمای واریز را فقط مالک تغییر می‌دهد.")
+    if key in conf.OWNER_ONLY and actor != b.rs.OWNER_ID:
+        raise core.UserError("اطلاعات واریز را فقط مالک تغییر می‌دهد.")
 
 
 def shown(key, value=None):

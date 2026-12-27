@@ -856,7 +856,9 @@ class FinanceFlow(BotFlow):
         self.assertIn("موجودی", await self.say(self.mother, 5, bots.WALLET))
         await self.press(self.mother, 5, "w:top")
         self.assertIn("عدد", await self.say(self.mother, 5, "abc"))
-        self.assertIn("پیگیری", await self.say(self.mother, 5, "۲,۰۰۰"))
+        self.assertIn("روش", await self.say(self.mother, 5, "۲,۰۰۰"))
+        self.assertIn("پرداخت کردم", (await self.press(self.mother, 5, "w:m:other:2000"))[0] or "")
+        self.assertIn("رسید", (await self.press(self.mother, 5, "w:paid:1"))[0])
         self.assertIn("ثبت شد", await self.say(self.mother, 5, "TRK9"))
         screen, buttons = await self.press(self.mother, 1, "fin:tq:0")
         self.assertIn("fin:t:1", buttons)
@@ -884,7 +886,7 @@ class FinanceFlow(BotFlow):
         await self.say(self.mother, 5, "/start")
         await self.press(self.mother, 5, "w:top")
         await self.say(self.mother, 5, bots.HELP)
-        self.assertNotIn("پیگیری", await self.say(self.mother, 5, "5000"))
+        self.assertNotIn("روش پرداخت", await self.say(self.mother, 5, "5000"))
 
     async def test_withdraw_by_buttons(self):
         await self.say(self.mother, 5, "/start")

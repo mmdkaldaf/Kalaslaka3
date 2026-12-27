@@ -355,20 +355,9 @@ async def buy_cmd(update, ctx):
 
 @handler
 async def topup_cmd(update, ctx):
-    if not STORE.setting("payment_info"):
-        raise UserError(tx.t("wallet.no_topup"))
-    bot_id, uid = tenant(ctx), update.effective_user.id
-    amount, note = int(ctx.args[0]), " ".join(ctx.args[1:])
-    if not note:
-        raise UserError("کد پیگیری واریز را هم بنویس: /topup مبلغ کدپیگیری")
-    await submit_topup(update, bot_id, uid, amount, note)
-
-
-async def submit_topup(update, bot_id, uid, amount, note):
-    tid = STORE.request_topup(bot_id, uid, amount, note)
-    await update.effective_message.reply_text(tx.t("wallet.topup_sent", number=tid))
-    await notify_staff("finance.approve", f"شارژ #{tid}: {money(amount)} ربات {bot_id} کاربر {uid}\nپیگیری: {note}\n"
-                                 f"/ok_topup {tid}  یا  /no_topup {tid}")
+    """میان‌بر دکمه‌ی شارژ؛ «/topup مبلغ» مستقیم به انتخاب روش می‌رود."""
+    import sarfix_finance as finance
+    await finance.start_topup(update, ctx, ctx.args[0] if ctx.args else None)
 
 
 @handler
@@ -431,6 +420,9 @@ async def on_media(update, ctx):
         return await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
     if update.message.has_protected_content:
         raise UserError(app_core.REASON_TEXT["protected"])
+    if ask and ask[0] == "receipt":
+        import sarfix_finance as finance
+        return await finance.receive_receipt(update, ctx, ask[1])
     await downloads.enqueue(ctx.bot, tenant(ctx), update.effective_user.id,
                             downloads.upload_info(update.message.message_id))
 
@@ -706,8 +698,9 @@ async def revoke_cmd(update, ctx):
 async def set_cmd(update, ctx):
     parts = update.message.text.split(None, 2)
     uid = update.effective_user.id
-    if parts[1] == "payment_info" and uid != rs.OWNER_ID:  # مقصد پول کاربران
-        raise UserError("راهنمای واریز را فقط مالک تغییر می‌دهد.")
+    import sarfix_settings as conf
+    if parts[1] in conf.OWNER_ONLY and uid != rs.OWNER_ID:  # مقصد پول کاربران
+        raise UserError("اطلاعات واریز را فقط مالک تغییر می‌دهد.")
     STORE.set_setting(parts[1], parts[2] if len(parts) > 2 else "", uid)
     STORE.audit(uid, "set", parts[1])
     await update.message.reply_text("✅")
