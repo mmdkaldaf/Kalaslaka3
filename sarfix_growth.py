@@ -6,6 +6,7 @@ from telegram import InlineKeyboardButton as Btn
 
 import sarfix_bots as b
 import sarfix_core as core
+import sarfix_texts as tx
 import sarfix_finance as fin
 import sarfix_platform as platform
 import sarfix_settings as conf
@@ -24,43 +25,53 @@ CODE_FIELDS = {"name": ("name", "نام", "text"), "value": ("value", "مقدا�
                "start": ("starts_at", "شروع (چند روز دیگر)", "day"), "end": ("ends_at", "پایان (چند روز دیگر)", "day"),
                "min": ("min_amount", "حداقل خرید", "int"), "plans": ("plans", "پلن‌های مجاز (10g,20g)", "text"),
                "bots": ("bots", "ربات‌های مجاز (0,1)", "text"), "camp": ("campaign_id", "شماره کمپین", "int")}
-STATS = ("دعوت‌ها: {invited} · خریدار: {buyers} · خرید: {purchases}\n")
-
-
+# (توضیح، مثال، قابل خالی‌کردن)
+CODE_HELP = {
+    "name": ("نام دلخواه برای خودت.", "تخفیف یلدا", True), "value": ("درصد، مبلغ، گیگ یا روزِ هدیه.", "20", False),
+    "max": ("کل دفعاتی که کد استفاده می‌شود.", "100", False), "per": ("هر کاربر چند بار.", "1", True),
+    "start": ("کد از چند روز دیگر فعال شود؛ 0 یعنی از همین حالا.", "0", True),
+    "end": ("کد تا چند روز دیگر اعتبار دارد.", "7", True), "min": ("کمترین مبلغ خرید.", "50000", True),
+    "plans": ("کد پلن‌ها با ویرگول.", "10g,20g", True),
+    "bots": ("شماره‌ی ربات‌ها با ویرگول؛ 0 ربات مادر است.", "0,1", True),
+    "camp": ("شماره‌ی کمپین از صفحه‌ی کمپین‌ها.", "1", True),
+}
 def stats_text(bot_id, uid, since=0):
     s = b.STORE.referral_stats(bot_id, uid, since)
-    return STATS.format(**s) + f"فروش زیرمجموعه: {b.money(s['sales'])}\nپورسانت: {b.money(s['commission'])} · " \
-        f"تسویه‌شده: {b.money(s['paid'])}"
+    return tx.t("invite.stats", invited=s["invited"], buyers=s["buyers"], purchases=s["purchases"],
+                sales=b.money(s["sales"]), commission=b.money(s["commission"]), paid=b.money(s["paid"]))
 
 
 def money_lines(bot_id, uid):
-    return (f"در انتظار تسویه: {b.money(b.STORE.held(bot_id, uid))}\n"
-            f"قابل برداشت: {b.money(b.STORE.withdrawable(bot_id, uid))}")
+    return tx.t("invite.money", held=b.money(b.STORE.held(bot_id, uid)),
+                available=b.money(b.STORE.withdrawable(bot_id, uid)))
+
+
+def buttons_of(menu, calls):
+    return tx.arrange(menu, {k: Btn(tx.t(k), callback_data=data) for k, data in calls.items()})
 
 
 # ---------------- کاربر ----------------
 async def invite_view(bot, bot_id, uid):
     on = b.STORE.setting("referral_enabled") != "0"
     link = f"https://t.me/{(await bot.get_me()).username}?start=ref{uid}"
-    lines = [f"🎁 لینک دعوت تو:\n{link}" if on else "سیستم دعوت فعلاً غیرفعال است.",
-             stats_text(bot_id, uid), money_lines(bot_id, uid)]
-    return "\n".join(lines), [[Btn("🏧 برداشت درآمد", callback_data="w:wd"), Btn("🎁 کد هدیه", callback_data="g:gift")],
-                              [Btn("🤝 نمایندگی", callback_data="g:agency")]]
+    text = tx.t("invite.home", link=tx.t("invite.link", link=link) if on else tx.t("invite.off"),
+                stats=stats_text(bot_id, uid), money=money_lines(bot_id, uid))
+    return text, buttons_of("invite", {"btn.withdraw": "w:wd", "btn.gift": "g:gift", "btn.agency": "g:agency"})
 
 
 def agency_view(bot_id, uid):
     row = b.STORE.agent(bot_id, uid)
     status = row["status"] if row else None
     if status != "approved":
-        text = "🤝 نمایندگی\n" + (f"وضعیت: {AGENT[status]}" if row else "هنوز درخواستی ثبت نکرده‌ای.")
-        buttons = [[Btn("📝 درخواست نمایندگی", callback_data="g:apply")]] if status in (None, "rejected") else []
-        return text, buttons + [[Btn("📖 راهنما", callback_data="g:guide"), Btn("🎁 دعوت دوستان", callback_data="g:invite")]]
+        text = tx.t("invite.agency_apply", status=f"وضعیت: {AGENT[status]}" if row else tx.t("invite.agency_none"))
+        buttons = [[Btn(tx.t("btn.apply"), callback_data="g:apply")]] if status in (None, "rejected") else []
+        return text, buttons + [[Btn(tx.t("btn.guide"), callback_data="g:guide"),
+                                 Btn(tx.t("btn.friends"), callback_data="g:invite")]]
     percent = f"\nدرصد اختصاصی: {row['percent']}٪" if row["percent"] is not None else ""
-    text = f"🤝 پنل نمایندگی{percent}\n{stats_text(bot_id, uid)}\n{money_lines(bot_id, uid)}"
-    return text, [[Btn("👥 کاربران من", callback_data="g:users:0"), Btn("🛍 فروش‌ها", callback_data="g:sales:0")],
-                  [Btn("📈 گزارش عملکرد", callback_data="g:report"), Btn("🎟 کدهای من", callback_data="g:codes")],
-                  [Btn("🏧 برداشت و تسویه", callback_data="w:wd"), Btn("📖 راهنما", callback_data="g:guide")],
-                  [Btn("🎁 لینک دعوت", callback_data="g:invite")]]
+    text = tx.t("invite.agency", percent=percent, stats=stats_text(bot_id, uid), money=money_lines(bot_id, uid))
+    return text, buttons_of("agency", {"btn.my_users": "g:users:0", "btn.my_sales": "g:sales:0",
+                                       "btn.performance": "g:report", "btn.my_codes": "g:codes",
+                                       "btn.settle": "w:wd", "btn.guide": "g:guide", "btn.invite_link": "g:invite"})
 
 
 def agent_page(bot_id, uid, what, page):
@@ -68,22 +79,23 @@ def agent_page(bot_id, uid, what, page):
     if what == "users":
         sql, args = "FROM users WHERE bot_id = ? AND referrer_id = ?", (bot_id, uid)
         line = lambda r: f"{r['user_id']} · عضویت {date(r['created_at'])}"
-        order, title = "created_at", "👥 کاربران معرفی‌شده"
+        order, key = "created_at", "invite.users"
     else:
         sql, args = f"FROM purchases WHERE bot_id = ? AND user_id IN ({mine})", (bot_id, bot_id, uid)
         line = lambda r: f"{date(r['created_at'])} · {r['user_id']} · {b.money(r['price'])} · {fin.STATUS[r['status']]}"
-        order, title = "id", "🛍 فروش‌ها"
+        order, key = "id", "invite.sales"
     total = b.STORE.one(f"SELECT COUNT(*) c {sql}", *args)["c"]
     rows = b.STORE.q(f"SELECT * {sql} ORDER BY {order} DESC LIMIT ? OFFSET ?", *args, PAGE, page * PAGE)
-    return (f"{title}: {total}\n" + "\n".join(line(r) for r in rows),
-            nav(f"g:{what}", page, total) + [back("g:agency")])
+    return (tx.t(key, count=total, lines="\n".join(line(r) for r in rows)),
+            nav(f"g:{what}", page, total) + [back("g:agency", tx.t("btn.back"))])
 
 
 def my_codes(bot_id, uid):
     rows = b.STORE.q("SELECT * FROM codes WHERE agent_bot = ? AND agent_user = ? AND deleted = 0", bot_id, uid)
     lines = [f"{c['code']} · {KINDS[c['kind']]} {c['value']} · استفاده {b.STORE.code_used(c['code'])}/{c['max_uses']}"
              + ("" if c["active"] else " · غیرفعال") for c in rows]
-    return "🎟 کدهای من\n" + ("\n".join(lines) or "کدی برایت ساخته نشده؛ مدیر می‌سازد."), [back("g:agency")]
+    return (tx.t("invite.codes", lines="\n".join(lines) or tx.t("invite.no_codes")),
+            [back("g:agency", tx.t("btn.back"))])
 
 
 @b.handler
@@ -104,17 +116,15 @@ async def on_user(update, ctx):
     row = b.STORE.agent(bot_id, uid)
     approved = bool(row and row["status"] == "approved")
     if action == "gift":
-        return await ask(update, ctx, ("g_gift",), "کد هدیه را بفرست.", "w:home")
+        return await ask(update, ctx, ("g_gift",), tx.t("invite.ask_gift"), "w:home")
     if action == "apply":
         if row and row["status"] != "rejected":
-            return await q.answer("درخواست تو قبلاً ثبت شده است.", show_alert=True)
-        return await ask(update, ctx, ("g_apply",), "کوتاه بنویس چطور می‌خواهی معرفی کنی.", "g:agency")
+            return await q.answer(tx.error("درخواست تو قبلاً ثبت شده است.")[:200], show_alert=True)
+        return await ask(update, ctx, ("g_apply",), tx.t("invite.ask_apply"), "g:agency")
     if action == "invite":
         view = await invite_view(ctx.bot, bot_id, uid)
     elif action == "guide":
-        view = ("📖 لینک دعوتت را بده. از خرید هر کاربری که با آن وارد شود پورسانت می‌گیری و پس از دوره‌ی تسویه "
-                "قابل برداشت است. نمایندگی درصد اختصاصی و کد تخفیف دارد و با تأیید مدیر فعال می‌شود.",
-                [back("g:agency")])
+        view = (tx.t("invite.guide"), [back("g:agency", tx.t("btn.back"))])
     elif action == "users" and approved:
         view = agent_page(bot_id, uid, "users", max(0, int(args[0])))
     elif action == "sales" and approved:
@@ -124,7 +134,8 @@ async def on_user(update, ctx):
     elif action == "report" and approved:
         now = int(time.time())
         view = ("\n\n".join(f"{t}:\n{stats_text(bot_id, uid, since)}" for t, since in
-                            (("۷ روز", now - 7 * DAY), ("۳۰ روز", now - 30 * DAY), ("کل", 0))), [back("g:agency")])
+                            (("۷ روز", now - 7 * DAY), ("۳۰ روز", now - 30 * DAY), ("کل", 0))),
+                [back("g:agency", tx.t("btn.back"))])
     else:
         view = agency_view(bot_id, uid)
     await show(update, *view)
@@ -254,11 +265,9 @@ def agent_view(actor, bot_id, uid):
 
 
 def settings_view():
-    lines, buttons = ["⚙️ دعوت و پورسانت"], []
-    for key in REF_SETTINGS:
-        lines.append(f"{conf.SPECS[key].description}: {b.STORE.setting(key) or '—'}")
-        buttons.append(Btn(f"✏️ {key}", callback_data=f"gr:sv:{key}"))
-    return "\n".join(lines), [buttons[i:i + 2] for i in range(0, len(buttons), 2)] + [back("gr:home")]
+    from sarfix_panel import shown
+    buttons = [[Btn(f"{conf.SPECS[k].title}: {shown(k)[:20]}", callback_data=f"p:st:{k}")] for k in REF_SETTINGS]
+    return "⚙️ دعوت و پورسانت\nروی هر مورد بزن تا توضیح و مقدارش را ببینی.", buttons + [back("gr:home")]
 
 
 def allowed(actor, action, args):
@@ -266,12 +275,12 @@ def allowed(actor, action, args):
         return any(b.can(actor, p) for p in ("plans.manage", "finance.approve", "agents.manage", "settings.manage"))
     if action in ("new",):
         return may_code(actor, args[0])
-    if action in ("c", "cf", "cact", "cdel", "cdely", "cu"):
+    if action in ("c", "cf", "cc", "cact", "cdel", "cdely", "cu"):
         c = b.STORE.code(args[0])
         return may_code(actor, c["kind"] if c else None)
     if action in ("camps", "cm", "cmnew", "cmact"):
         return may_code(actor)
-    if action in ("ags", "a", "as", "asy", "ap"):
+    if action in ("ags", "a", "as", "asy", "ap", "apd"):
         return b.can(actor, "agents.manage")
     if action == "ac":
         return b.can(actor, "agents.manage") and may_code(actor)
@@ -294,10 +303,22 @@ async def on_admin(update, ctx):
         elif action == "c":
             view = code_view(actor, args[0])
         elif action == "cf":
-            code_row(actor, args[0])
-            title = CODE_FIELDS[args[1]][1]
+            c = code_row(actor, args[0])
+            column, title, kind = CODE_FIELDS[args[1]]
+            explain, example, optional = CODE_HELP[args[1]]
+            value = c[column]
+            current = "خالی" if value is None else date(value) if kind == "day" else value
+            extra = ([Btn("🗑 خالی‌کردن", callback_data=f"gr:cc:{args[0]}:{args[1]}")],) \
+                if optional and value is not None else ()
             return await ask(update, ctx, ("g_cf", args[0], args[1]),
-                             f"{title} را بفرست (- یعنی بدون مقدار).", f"gr:c:{args[0]}")
+                             f"✏️ {title.split(' (')[0]} · کد {args[0]}\n{explain}\n\nمقدار فعلی: {current}\n"
+                             f"مثال: {example}\n\nمقدار تازه را بفرست.", f"gr:c:{args[0]}", extra)
+        elif action == "cc":
+            code_row(actor, args[0])
+            if not CODE_HELP[args[1]][2]:
+                raise core.UserError("این فیلد مقدار لازم دارد.")
+            b.STORE.set_code(args[0], CODE_FIELDS[args[1]][0], None, actor)
+            view = code_view(actor, args[0])
         elif action == "cact":
             b.STORE.set_code(args[0], "active", int(args[1] == "1"), actor)
             view = code_view(actor, args[0])
@@ -334,8 +355,18 @@ async def on_admin(update, ctx):
             await b.notify(bot_id, uid, f"وضعیت نمایندگی تو: {AGENT[args[2]]}")
             view = agent_view(actor, bot_id, uid)
         elif action == "ap":
+            row = b.STORE.agent(int(args[0]), int(args[1]))
+            own = row and row["percent"] is not None
+            extra = ([Btn("♻️ بازگشت به درصد عمومی", callback_data=f"gr:apd:{args[0]}:{args[1]}")],) if own else ()
             return await ask(update, ctx, ("g_percent", int(args[0]), int(args[1])),
-                             "درصد پورسانت این نماینده را بفرست (- یعنی درصد عمومی).", f"gr:a:{args[0]}:{args[1]}")
+                             "درصدی که این نماینده از هر خرید می‌گیرد.\n"
+                             f"مقدار فعلی: {row['percent'] if own else 'درصد عمومی'}\nمثال: 15\n\nدرصد تازه را بفرست.",
+                             f"gr:a:{args[0]}:{args[1]}", extra)
+        elif action == "apd":
+            bot_id, uid = int(args[0]), int(args[1])
+            b.not_own_money(actor, uid)
+            b.STORE.set_agent_percent(bot_id, uid, None, actor)
+            view = agent_view(actor, bot_id, uid)
         elif action == "ac":
             return await ask(update, ctx, ("g_acode", int(args[0]), int(args[1])),
                              "«کد درصد تعداد» را بفرست. مثال: ALI10 10 50", f"gr:a:{args[0]}:{args[1]}")
@@ -344,8 +375,8 @@ async def on_admin(update, ctx):
         elif action == "sv":
             if args[0] not in REF_SETTINGS:
                 raise core.UserError("تنظیم ناشناخته")
-            return await ask(update, ctx, ("g_set", args[0]),
-                             f"{conf.SPECS[args[0]].description}\nمقدار تازه (- یعنی پیش‌فرض):", "gr:set")
+            import sarfix_panel as panel
+            return await panel.setting_view(update, ctx, actor, args[0])
         else:
             view = admin_home(actor)
     except core.UserError:
@@ -368,17 +399,17 @@ async def on_input(update, ctx, state):
     bot_id, uid = b.tenant(ctx), update.effective_user.id
     staff = {"g_new": lambda: may_code(uid, state[1]), "g_cf": lambda: bool(code_row(uid, state[1])),
              "g_camp": lambda: may_code(uid), "g_percent": lambda: b.can(uid, "agents.manage"),
-             "g_acode": lambda: b.can(uid, "agents.manage") and may_code(uid),
-             "g_set": lambda: b.can(uid, "settings.manage")}
+             "g_acode": lambda: b.can(uid, "agents.manage") and may_code(uid)}
     if kind in staff and (bot_id != 0 or not staff[kind]()):
         raise core.UserError("مجوز این کار را نداری.")
     try:
         if kind == "g_gift":
             c = b.STORE.redeem(bot_id, uid, text)
-            await show(update, f"✅ هدیه ثبت شد: {KINDS[c['kind']]} {c['value']:,}", [back("w:home", "👛 کیف پول")])
+            await show(update, tx.t("invite.gift_ok", title=KINDS[c["kind"]], amount=f"{c['value']:,}"),
+                       [back("w:home", tx.t("btn.wallet"))])
         elif kind == "g_apply":
             b.STORE.request_agency(bot_id, uid, text)
-            await show(update, "درخواست نمایندگی ثبت شد.", [back("g:agency")])
+            await show(update, tx.t("invite.applied"), [back("g:agency", tx.t("btn.back"))])
             await b.notify_staff("agents.manage", f"🤝 درخواست نمایندگی: کاربر {uid} ربات {bot_id}\n{text[:200]}")
         elif kind == "g_new":
             code, value, uses = three(text)
@@ -413,10 +444,6 @@ async def on_input(update, ctx, state):
             b.STORE.create_code(code, "percent", percent, uses, uid, agent=(state[1], state[2]))
             b.STORE.set_code(code, "bots", str(state[1]), uid)
             await show(update, *code_view(uid, code))
-        elif kind == "g_set":
-            b.STORE.set_setting(state[1], "" if text == "-" else text, uid)
-            b.STORE.audit(uid, "set", state[1])
-            await show(update, *settings_view())
     except core.UserError:
         ctx.user_data.setdefault("ask", state)
         raise

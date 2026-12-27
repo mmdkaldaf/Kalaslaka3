@@ -10,6 +10,7 @@ import sarfix_bots as b
 import sarfix_core as core
 import sarfix_finance as fin
 import sarfix_platform as platform
+import sarfix_texts as tx
 
 show, date, back, nav, ask = fin.show, fin.date, fin.back, fin.nav, fin.ask
 PAGE = fin.PAGE
@@ -45,7 +46,7 @@ async def send_file(bot, chat_id, m):
         data = bytes(await (await source.bot.get_file(item)).download_as_bytearray())
         name = {"photo": "photo.jpg", "video": "video.mp4", "document": "attachment"}[m["media_type"]]
         item = InputFile(data, filename=name)
-    await getattr(bot, f"send_{m['media_type']}")(chat_id, item, caption=f"پیوست تیکت #{m['ticket_id']}")
+    await getattr(bot, f"send_{m['media_type']}")(chat_id, item, caption=tx.t("support.attachment", number=m["ticket_id"]))
 
 
 # ---------------- نما ----------------
@@ -68,9 +69,9 @@ def thread(t, staff, page):
     older = []
     prefix = f"{'ta' if staff else 'tk'}:v:{t['id']}"
     if (page + 1) * 6 < total:
-        older.append(Btn("◀️ پیام‌های قدیمی‌تر", callback_data=f"{prefix}:{page + 1}"))
+        older.append(Btn("◀️ پیام‌های قدیمی‌تر" if staff else tx.t("btn.older_messages"), callback_data=f"{prefix}:{page + 1}"))
     if page:
-        older.append(Btn("پیام‌های تازه‌تر ▶️", callback_data=f"{prefix}:{page - 1}"))
+        older.append(Btn("پیام‌های تازه‌تر ▶️" if staff else tx.t("btn.newer_messages"), callback_data=f"{prefix}:{page - 1}"))
     buttons = [[Btn(f"⬇️ پیوست {i + 1}", callback_data=f"{'ta' if staff else 'tk'}:f:{mid}")
                 for i, mid in enumerate(files)][n:n + 3] for n in range(0, len(files), 3)]
     return "\n".join(lines), buttons + ([older] if older else [])
@@ -78,10 +79,10 @@ def thread(t, staff, page):
 
 def home_view(bot_id, uid):
     info = b.STORE.setting("support")
-    buttons = [[Btn("➕ ثبت تیکت", callback_data="tk:new")],
-               [Btn("📋 تیکت‌های من", callback_data="tk:l:all:0")],
-               [Btn("📂 باز", callback_data="tk:l:open:0"), Btn("🔒 بسته‌شده", callback_data="tk:l:closed:0")]]
-    return "🆘 پشتیبانی" + (f"\n{info}" if info else ""), buttons
+    calls = {"btn.ticket_new": "tk:new", "btn.tickets": "tk:l:all:0", "btn.tickets_open": "tk:l:open:0",
+             "btn.tickets_closed": "tk:l:closed:0"}
+    return (tx.t("support.home", info=f"\n{info}" if info else ""),
+            tx.arrange("support", {k: Btn(tx.t(k), callback_data=data) for k, data in calls.items()}))
 
 
 def list_view(where, args, kind, page, staff):
@@ -91,8 +92,9 @@ def list_view(where, args, kind, page, staff):
     prefix = "ta" if staff else "tk"
     title = (STAFF_LISTS if staff else USER_LISTS)[kind][0]
     buttons = [[Btn(row_label(t, staff)[:60], callback_data=f"{prefix}:v:{t['id']}:0")] for t in rows]
-    return (f"🎫 {title}: {total}", buttons + nav(f"{prefix}:l:{kind}", page, total)
-            + [back("ta:home" if staff else "tk:home")])
+    return (f"🎫 {title}: {total}" if staff else tx.t("support.list", title=title, count=total),
+            buttons + nav(f"{prefix}:l:{kind}", page, total)
+            + [back("ta:home") if staff else back("tk:home", tx.t("btn.back"))])
 
 
 def user_list(bot_id, uid, kind, page):
@@ -108,12 +110,12 @@ def own_ticket(bot_id, uid, ticket_id):
 
 def user_view(t, page=0):
     body, buttons = thread(t, False, page)
-    text = (f"🎫 تیکت #{t['id']} · {CATEGORIES[t['category']]}\n{STATUS[t['status']]}\n"
-            f"ثبت: {date(t['created_at'])} · آخرین تغییر: {date(t['updated_at'])}\n\n{body}")
+    text = tx.t("support.ticket", number=t["id"], category=CATEGORIES[t["category"]], status=STATUS[t["status"]],
+                created=date(t["created_at"]), updated=date(t["updated_at"]), body=body)
     if t["status"] != "closed":
-        buttons.append([Btn("✍️ ارسال پیام", callback_data=f"tk:r:{t['id']}"),
-                        Btn("🔒 بستن تیکت", callback_data=f"tk:c:{t['id']}")])
-    return text, buttons + [back("tk:l:all:0")]
+        buttons.append([Btn(tx.t("btn.ticket_reply"), callback_data=f"tk:r:{t['id']}"),
+                        Btn(tx.t("btn.ticket_close"), callback_data=f"tk:c:{t['id']}")])
+    return text, buttons + [back("tk:l:all:0", tx.t("btn.back"))]
 
 
 def staff_home():
@@ -189,23 +191,24 @@ async def on_user(update, ctx):
     try:
         if action == "new":
             items = [Btn(title, callback_data=f"tk:cat:{k}") for k, title in CATEGORIES.items()]
-            view = ("موضوع تیکت را انتخاب کن:", [items[i:i + 2] for i in range(0, len(items), 2)] + [back("tk:home")])
+            view = (tx.t("support.category"),
+                    [items[i:i + 2] for i in range(0, len(items), 2)] + [back("tk:home", tx.t("btn.back"))])
         elif action == "cat":
             if args[0] not in CATEGORIES:
                 raise core.UserError("دسته‌بندی نامعتبر است.")
-            return await ask(update, ctx, ("t_new", args[0]),
-                             "مشکل را بنویس؛ می‌توانی عکس، ویدئو یا فایل (تا ۱۰ مگابایت) با توضیح بفرستی.", "tk:home")
+            return await ask(update, ctx, ("t_new", args[0]), tx.t("support.ask_new"), "tk:home")
         elif action == "l":
             view = user_list(bot_id, uid, args[0], max(0, int(args[1])))
         elif action == "v":
             view = user_view(own_ticket(bot_id, uid, int(args[0])), max(0, int(args[1])))
         elif action == "r":
             t = own_ticket(bot_id, uid, int(args[0]))
-            return await ask(update, ctx, ("t_reply", t["id"]), "پیامت را بفرست (متن یا پیوست).", f"tk:v:{t['id']}:0")
+            return await ask(update, ctx, ("t_reply", t["id"]), tx.t("support.ask_reply"), f"tk:v:{t['id']}:0")
         elif action == "c":
             t = own_ticket(bot_id, uid, int(args[0]))
-            view = (f"تیکت #{t['id']} بسته شود؟", [[Btn("بله، بسته شود", callback_data=f"tk:cy:{t['id']}")],
-                                                  back(f"tk:v:{t['id']}:0")])
+            view = (tx.t("support.confirm_close", number=t["id"]),
+                    [[Btn(tx.t("btn.yes_close"), callback_data=f"tk:cy:{t['id']}")],
+                     back(f"tk:v:{t['id']}:0", tx.t("btn.back"))])
         elif action == "cy":
             t = own_ticket(bot_id, uid, int(args[0]))
             b.STORE.close_ticket(t["id"])

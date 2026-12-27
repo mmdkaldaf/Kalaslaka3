@@ -105,6 +105,29 @@ class Platform(core.Store):
     def user(self, bot_id, user_id):
         return self.one("SELECT * FROM users WHERE bot_id = ? AND user_id = ?", bot_id, user_id)
 
+    # ---------------- متن‌ها و منوها ----------------
+    def ui_text(self, key):
+        row = self.one("SELECT value FROM ui_texts WHERE key = ?", key)
+        return row["value"] if row else None
+
+    def set_ui_text(self, key, value, actor):
+        """value=None یعنی بازگشت به پیش‌فرض."""
+        if value is None:
+            self.db.execute("DELETE FROM ui_texts WHERE key = ?", (key,))
+        else:
+            self.db.execute("INSERT OR REPLACE INTO ui_texts (key, value, actor, updated_at) VALUES (?, ?, ?, ?)",
+                            (key, value, actor, int(time.time())))
+
+    def ui_menu(self, menu):
+        return {r["key"]: (r["position"], r["hidden"]) for r in self.q("SELECT * FROM ui_menu WHERE menu = ?", menu)}
+
+    def set_ui_menu(self, menu, items):
+        """items: [(کلید، مخفی؟)] به ترتیب؛ خالی یعنی چیدمان پیش‌فرض."""
+        with self.tx():
+            self.db.execute("DELETE FROM ui_menu WHERE menu = ?", (menu,))
+            self.db.executemany("INSERT INTO ui_menu (menu, key, position, hidden) VALUES (?, ?, ?, ?)",
+                                [(menu, key, i, int(hidden)) for i, (key, hidden) in enumerate(items)])
+
     def set_notify(self, bot_id, user_id, value):
         self.db.execute("UPDATE users SET notify = ? WHERE bot_id = ? AND user_id = ?",
                         (int(value), bot_id, user_id))

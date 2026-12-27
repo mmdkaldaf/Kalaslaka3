@@ -9,6 +9,8 @@ import sarfix_bots as b
 import sarfix_core as core
 import sarfix_downloads as dl
 import sarfix_roles as roles
+import sarfix_settings as conf
+import sarfix_texts as tx
 
 PAGE = 8
 FILTERS = {"all": "همه", "active": "فعال", "new": "جدید", "subs": "اشتراک‌دار", "nosubs": "بی‌اشتراک",
@@ -20,8 +22,38 @@ def date(ts):
     return time.strftime("%Y-%m-%d", time.gmtime(ts)) if ts else "—"
 
 
+ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:")
+MAIN_MENU = "🏠 منوی اصلی"
+
+
+def user_nav(buttons, back_to="home"):
+    """«بازگشت» (اگر صفحه خودش ندارد) و «منوی اصلی» برای صفحه‌های کاربر."""
+    flat = [x for row in buttons for x in row]
+    backs = ("↩️", "انصراف", tx.t("btn.back"), tx.t("btn.cancel_input"))
+    extra = [] if any(mark in x.text for x in flat for mark in backs) else \
+        [Btn(tx.t("btn.back"), callback_data=back_to)]
+    return list(buttons) + [extra + [Btn(tx.t("btn.main_menu"), callback_data="home")]]
+
+
+def with_nav(update, buttons):
+    """هر صفحه «بازگشت» و «منوی اصلی» دارد."""
+    q = update.callback_query
+    if q and q.data in ("adm:home", "home"):
+        return buttons
+    flat = [x for row in buttons for x in row]
+    if not (any((x.callback_data or "").startswith(ADMIN_PREFIXES) for x in flat)
+            or (q and q.data.startswith(ADMIN_PREFIXES))):
+        return user_nav(buttons)
+    extra = []
+    if not any("↩️" in x.text or "انصراف" in x.text for x in flat):
+        extra.append(Btn("↩️ بازگشت", callback_data="adm:home"))
+    extra.append(Btn(MAIN_MENU, callback_data="adm:home"))
+    return list(buttons) + [extra]
+
+
 async def show(update, text, buttons):
     """دکمه: همان پیام ویرایش می‌شود؛ دستور: پیام تازه."""
+    buttons = with_nav(update, buttons)
     kb = Markup(buttons) if buttons else None
     q = update.callback_query
     if not q:
@@ -39,28 +71,24 @@ def account_view(bot_id, uid):
     u = b.STORE.user(bot_id, uid)
     done = b.STORE.one("SELECT COUNT(*) c, COALESCE(SUM(bytes),0) s FROM jobs "
                        "WHERE bot_id = ? AND user_id = ? AND status = 'done'", bot_id, uid)
-    lines = [f"👤 {u['first_name'] or ''}" + (f" (@{u['username']})" if u["username"] else ""),
-             f"شناسه: {uid}", f"عضویت: {date(u['created_at'])}",
-             f"اشتراک فعال: {len(b.STORE.active_subs(bot_id, uid))}",
-             f"دانلود موفق: {done['c']} · {core.human_bytes(done['s'])}",
-             f"کیف پول: {b.money(b.STORE.balance(bot_id, uid))}",
-             f"درآمد قابل برداشت: {b.money(b.STORE.balance(bot_id, uid, 'earnings'))}"]
     role = b.STORE.admin_row(uid) if bot_id == 0 else None
     if bot_id == 0 and uid == b.rs.OWNER_ID:
-        lines.append("نقش: مالک")
-    elif role:
-        lines.append(f"نقش: {roles.ROLES[role['role']][0]}")
-    return "\n".join(lines), [[Btn("🔧 تنظیمات", callback_data="acc:prefs")],
-                              [Btn("🛒 پلن‌ها", callback_data="plans")]]
+        role_line = "\nنقش: مالک"
+    else:
+        role_line = f"\nنقش: {roles.ROLES[role['role']][0]}" if role else ""
+    text = tx.t("account.home", name=u["first_name"] or "", username=f" (@{u['username']})" if u["username"] else "",
+                id=uid, date=date(u["created_at"]), subs=len(b.STORE.active_subs(bot_id, uid)),
+                downloads=done["c"], size=core.human_bytes(done["s"]), balance=b.money(b.STORE.balance(bot_id, uid)),
+                earnings=b.money(b.STORE.balance(bot_id, uid, "earnings")), role=role_line)
+    calls = {"btn.prefs": "acc:prefs", "btn.plans": "plans"}
+    return text, tx.arrange("account", {k: Btn(tx.t(k), callback_data=data) for k, data in calls.items()})
 
 
 def prefs_view(bot_id, uid):
     on = bool(b.STORE.user(bot_id, uid)["notify"])
-    return (f"پیام‌های همگانی: {'روشن' if on else 'خاموش'}\n"
-            "اعلان‌های خرید، پرداخت و تیکت خودت جدا از این گزینه‌اند.",
-            [[Btn("خاموش کردن پیام همگانی" if on else "روشن کردن پیام همگانی",
-                  callback_data=f"acc:notify:{int(not on)}")],
-             [Btn("↩️ بازگشت", callback_data="acc:me")]])
+    return (tx.t("account.prefs_on" if on else "account.prefs_off"),
+            [[Btn(tx.t("btn.broadcast_off" if on else "btn.broadcast_on"), callback_data=f"acc:notify:{int(not on)}")],
+             [Btn(tx.t("btn.back"), callback_data="acc:me")]])
 
 
 @b.handler
@@ -155,7 +183,8 @@ def profile_view(actor, bot_id, uid):
 @b.need("users.view")
 async def finduser_cmd(update, ctx):
     rows = b.STORE.find_users(ctx.args[0])
-    await show(update, f"نتیجه: {len(rows)}" if rows else "کاربری پیدا نشد.", [[user_button(u)] for u in rows])
+    await show(update, f"نتیجه: {len(rows)}" if rows else "کاربری پیدا نشد. شناسه‌ی عددی یا @نام را درست بنویس.",
+               [[user_button(u)] for u in rows] + [[Btn("↩️ بازگشت", callback_data="adm:users:all:0")]])
 
 
 @b.need("users.note")
@@ -184,7 +213,7 @@ def member_view(uid):
     if not row:
         return staff_view()
     have = b.STORE.permissions(uid)
-    buttons = [[Btn(f"{'✅' if p in have else '▫️'} {title}", callback_data=f"adm:perm:{uid}:{p}")]
+    buttons = [[Btn(f"{'✅' if p in have else '❌'} {title}", callback_data=f"adm:perm:{uid}:{p}")]
                for p, title in roles.PERMISSIONS.items()]
     buttons += [[Btn("تغییر نقش", callback_data=f"adm:roles:{uid}"), Btn("حذف مدیر", callback_data=f"adm:del:{uid}")],
                 [Btn("↩️ بازگشت", callback_data="adm:staff")]]
@@ -202,10 +231,63 @@ async def addadmin_cmd(update, ctx):
 
 
 # ---------------- گزارش عملیات ----------------
+ACTIONS = {
+    "text": "تغییر متن", "menu": "تغییر چیدمان",
+    "addplan": "ساخت پلن", "setplan": "ویرایش پلن", "plan_deleted": "حذف پلن", "adjust": "اصلاح کیف پول",
+    "agent": "وضعیت نماینده", "agent_percent": "درصد نماینده", "backup": "پشتیبان‌گیری", "ban": "مسدودی ربات",
+    "broadcast": "پیام همگانی", "broadcast_stop": "توقف پیام همگانی", "campaign": "کمپین", "cleanup": "پاکسازی",
+    "code_deleted": "حذف کد", "code_new": "ساخت کد", "code_set": "ویرایش کد", "expense": "ثبت هزینه",
+    "expense_deleted": "حذف هزینه", "grant": "تأیید کانال", "ungrant": "لغو مجوز کانال",
+    "integrity_check": "بررسی یکپارچگی", "job_cancel": "لغو دانلود", "job_retry": "تکرار دانلود",
+    "message": "پیام به کاربر", "newbot": "ساخت ربات", "note": "یادداشت", "permission": "تغییر مجوز",
+    "reader_disabled": "وضعیت Reader", "reader_removed": "حذف Reader", "refund": "بازپرداخت",
+    "restore_drill": "بازیابی آزمایشی", "revoke": "ابطال لینک", "role": "تعیین نقش", "role_removed": "حذف مدیر",
+    "set": "تغییر تنظیم", "sub_cancel": "لغو اشتراک", "sub_extend": "تمدید اشتراک", "sub_plan": "تغییر پلن اشتراک",
+    "sub_quota": "تغییر حجم اشتراک", "suspend": "تعلیق کاربر", "block": "مسدودی کاربر",
+    "ticket_close": "بستن تیکت", "ticket_reopen": "بازگشایی تیکت", "ticket_reply": "پاسخ تیکت",
+    "topup": "بررسی واریز", "withdrawal": "بررسی برداشت",
+}
+
+
+def audit_text(action, detail):
+    """ردیف گزارش به فارسی؛ نام‌های داخلی (کلید تنظیم، نام فیلد) نشان داده نمی‌شوند."""
+    if action == "set":
+        key, _, value = detail.partition("=")
+        detail = conf.title_of(key) + (f": {'روشن' if value == '1' else 'خاموش'}" if value else "")
+    elif action in ("setplan", "code_set"):
+        detail = detail.partition(" ")[0]
+    elif action == "permission":
+        uid, _, rest = detail.partition(" ")
+        permission, _, value = rest.partition("=")
+        detail = f"{uid} · {roles.PERMISSIONS.get(permission, '')}: {'داده شد' if value == 'True' else 'گرفته شد'}"
+    elif action == "role":
+        uid, _, role = detail.partition("=")
+        detail = f"{uid} · {roles.ROLES[role][0] if role in roles.ROLES else ''}"
+    elif action in ("topup", "withdrawal"):
+        rid, _, value = detail.partition(" approve=")
+        detail = f"#{rid} · {'تأیید' if value == 'True' else 'رد'}"
+    elif action == "agent":
+        who, _, status = detail.partition("=")
+        detail = f"{who} · " + {"approved": "تأیید", "rejected": "رد", "suspended": "تعلیق",
+                                "revoked": "لغو"}.get(status, "")
+    elif action in ("ban", "block", "reader_disabled"):
+        who, _, value = detail.partition("=")
+        detail = f"{who} · {'برداشته شد' if value in ('0', 'False') else 'اعمال شد'}"
+    elif action in ("suspend", "campaign", "cleanup", "agent_percent", "grant", "code_new"):
+        for old, new in (("links=", "لینک "), ("files=", "فایل "), ("active=1", "فعال"), ("active=0", "متوقف"),
+                         ("bot=-1", "همه‌ی ربات‌ها"), ("bot=", "ربات "), ("=None", " · عمومی"), ("=", " · ")):
+            detail = detail.replace(old, new)
+    if action == "text":
+        detail = tx.TEXTS[detail][1] if detail in tx.TEXTS else ""
+    elif action == "menu":
+        detail = tx.MENUS[detail][0] if detail in tx.MENUS else ""
+    return f"{ACTIONS.get(action, action)} {detail[:60]}".strip()
+
+
 def audit_view(page):
     rows = b.STORE.q("SELECT * FROM audit ORDER BY id DESC LIMIT 11 OFFSET ?", page * 10)
     lines = [f"{time.strftime('%m-%d %H:%M', time.gmtime(r['created_at']))} · {r['actor']} · "
-             f"{r['action']} {r['detail'][:60]}" for r in rows[:10]]
+             f"{audit_text(r['action'], r['detail'])}" for r in rows[:10]]
     nav = []
     if page > 0:
         nav.append(Btn("◀️ جدیدتر", callback_data=f"adm:audit:{page - 1}"))
@@ -276,3 +358,6 @@ async def on_admin(update, ctx):
     else:  # a
         view = member_view(int(args[0]))
     await show(update, *view)
+    if action in ("role", "perm", "delok"):  # منوی «/» آن مدیر با دسترسی تازه یکی شود
+        import sarfix_commands as cmds
+        await cmds.sync_chat(ctx.application, 0, int(args[0]))

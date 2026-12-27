@@ -9,6 +9,7 @@ from telegram.error import TelegramError
 import reader_setup_bot as rs
 import sarfix_bots as b
 import sarfix_core as core
+import sarfix_texts as tx
 import sarfix_deploy as deploy
 import sarfix_downloads as dl
 import sarfix_finance as fin
@@ -58,6 +59,7 @@ def home_buttons(uid):
         (may("reports.view", "finance.view"), "📈 گزارش‌ها", "p:reps"),
         (may("reports.view"), "🚦 منابع و سلامت", "p:res"),
         (may("settings.manage"), "⚙️ تنظیمات", "p:set:0"),
+        (owner, "✏️ متن‌ها و دکمه‌ها", "ed:home"),
         (owner, "🛡 مدیران و مجوزها", "adm:staff"),
         (owner, "🔒 امنیت", "p:sec"), (owner, "🚀 استقرار", "p:dep"),
         (may("audit.view"), "🧾 گزارش عملیات", "adm:audit:0"),
@@ -256,6 +258,15 @@ def resources_view():
 WORKERS = {"cleanup": "پاکسازی", "backup": "پشتیبان روزانه", "broadcast": "پیام همگانی", "notices": "اعلان‌ها"}
 
 
+ENV_NAMES = {"TOKEN_ENCRYPTION_KEY": "کلید رمزنگاری", "PUBLIC_BASE_URL": "آدرس عمومی سرویس"}
+
+
+def friendly(text):
+    for name, title in ENV_NAMES.items():
+        text = text.replace(name, title)
+    return text
+
+
 def deploy_view():
     _, warnings = deploy.check_env(os.environ)
     supervisor = deploy.STATE["supervisor"]
@@ -274,7 +285,7 @@ def deploy_view():
              "کارهای پس‌زمینه:" if workers else "کارهای پس‌زمینه: اجرا نشده‌اند"]
     lines += [f"  {'✅' if alive else '❌'} {WORKERS.get(key, key)}" + (f" · راه‌اندازی دوباره {n}" if n else "")
               for key, (alive, n) in workers.items()]
-    lines += [f"⚠️ {text}" for text in warnings] or ["متغیرهای محیطی: ✅"]
+    lines += [f"⚠️ {friendly(text)}" for text in warnings] or ["پیکربندی سرویس: ✅"]
     return "\n".join(lines), [[Btn("🌐 آزمایش آدرس عمومی", callback_data="p:depurl")],
                               [Btn("🔄 تازه‌سازی", callback_data="p:dep")], HOME]
 
@@ -283,7 +294,7 @@ async def public_check():
     """همان درخواستی که کاربر برای باز کردن لینک می‌فرستد: از آدرس عمومی، نه از localhost."""
     url = b.CFG.base_url
     if not url:
-        return "⚠️ PUBLIC_BASE_URL تعریف نشده."
+        return "⚠️ آدرس عمومی سرویس تعریف نشده است."
     try:
         async with ClientSession(timeout=ClientTimeout(total=10)) as session:
             async with session.get(url + "/", allow_redirects=False) as response:
@@ -307,7 +318,7 @@ def stamp(ts):
 def security_view():
     """فقط وضعیت تنظیم‌ها؛ مقدار هیچ کلیدی نشان داده نمی‌شود."""
     now = int(time.time())
-    checks = ((bool(rs.fernet), "کلید رمزنگاری (TOKEN_ENCRYPTION_KEY)"),
+    checks = ((bool(rs.fernet), "کلید رمزنگاری"),
               (b.CFG.base_url.startswith("https://"), "آدرس عمومی با https"),
               (rs.DATA == "/data", "ذخیره روی Volume"))
     latest = b.latest_backup()
@@ -370,16 +381,6 @@ def errors_view(page):
             nav("p:secerr", page, total) + [back("p:sec")])
 
 
-def settings_view(page):
-    keys = list(conf.SPECS)
-    lines, buttons = ["⚙️ تنظیمات (خالی = پیش‌فرض)"], []
-    for key in keys[page * PAGE:(page + 1) * PAGE]:
-        lines.append(f"{key} = {(b.STORE.setting(key) or '—')[:100]}\n  {conf.SPECS[key].description}")
-        buttons.append(Btn(f"✏️ {key}", callback_data=f"p:sv:{key}"))
-    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)] + nav("p:set", page, len(keys))
-    return "\n".join(lines), rows + [[Btn("🧾 تاریخچه‌ی تغییرات", callback_data="p:slog")], HOME]
-
-
 def may_set(actor, key):
     if key not in conf.SPECS:
         raise core.UserError("تنظیم ناشناخته")
@@ -387,10 +388,82 @@ def may_set(actor, key):
         raise core.UserError("راهنمای واریز را فقط مالک تغییر می‌دهد.")
 
 
+def shown(key, value=None):
+    """مقدار فعلی (یا مقدار داده‌شده) به زبان کاربر."""
+    spec = conf.SPECS[key]
+    value = b.STORE.setting(key) if value is None else value
+    if spec.switch:
+        on = value == "1" if value else bool(getattr(b.CFG, spec.env))
+        return "✅ روشن" if on else "❌ خاموش"
+    if not value and spec.env:
+        return f"{getattr(b.CFG, spec.env) / spec.unit:g}"
+    return value or "خالی"
+
+
+def is_default(key):
+    return not b.STORE.one("SELECT 1 FROM settings WHERE key = ?", key)
+
+
+def settings_view():
+    buttons = [[Btn(title, callback_data=f"p:sg:{i}")] for i, (title, _) in enumerate(conf.GROUPS)]
+    buttons += [[Btn("🔔 اعلان‌ها", callback_data="nt:home")],
+                [Btn("🧾 تاریخچه‌ی تغییرات", callback_data="p:slog")], HOME]
+    return "⚙️ تنظیمات\nیک دسته را انتخاب کن.", buttons
+
+
+def group_view(index):
+    title, keys = conf.GROUPS[index]
+    buttons = [[Btn(f"{conf.SPECS[k].title}: {shown(k)[:20]}", callback_data=f"p:st:{k}")] for k in keys]
+    return f"{title}\nروی هر مورد بزن تا توضیح و مقدارش را ببینی.", buttons + [back("p:set:0")]
+
+
+def group_of(key):
+    return next((f"p:sg:{i}" for i, (_, keys) in enumerate(conf.GROUPS) if key in keys), "nt:home")
+
+
+def setting_text(key):
+    spec = conf.SPECS[key]
+    lines = [f"⚙️ {spec.title}", spec.description, "",
+             f"مقدار فعلی: {shown(key)}" + (" (پیش‌فرض)" if is_default(key) else ""), f"مثال: {spec.example}"]
+    if spec.low is not None and not spec.switch:
+        lines.append(f"بازه‌ی مجاز: {spec.low} تا {spec.high}")
+    return "\n".join(lines)
+
+
+async def setting_view(update, ctx, actor, key):
+    """صفحه‌ی یک تنظیم. برای مقدارهای غیر روشن/خاموش، پیام بعدیِ مدیر مقدار تازه است."""
+    may_set(actor, key)
+    spec, text = conf.SPECS[key], setting_text(key)
+    reset = [] if is_default(key) else [[Btn("♻️ بازگشت به پیش‌فرض", callback_data=f"p:sd:{key}")]]
+    if spec.switch:
+        ctx.user_data.pop("ask", None)
+        buttons = [[Btn("✅ روشن", callback_data=f"p:sw:{key}:1"), Btn("❌ خاموش", callback_data=f"p:sw:{key}:0")]]
+        return await show(update, text, buttons + reset + [back(group_of(key))])
+    ctx.user_data["ask"] = ("p_set", key)
+    await show(update, text + "\n\nبرای تغییر، مقدار تازه را همین‌جا بفرست.",
+               reset + [back(group_of(key), "✖️ انصراف")])
+
+
+def change_setting(actor, key, value):
+    may_set(actor, key)
+    b.STORE.set_setting(key, value, actor)
+    b.STORE.audit(actor, "set", key)
+
+
+def saved_view(key):
+    return (f"✅ ذخیره شد.\n\n{setting_text(key)}",
+            [[Btn("✏️ تغییر دوباره", callback_data=f"p:st:{key}")], back(group_of(key))])
+
+
 def settings_log():
+    def text(key, value):
+        if not value:
+            return "پیش‌فرض"
+        return shown(key, value)[:40] if key in conf.SPECS else value[:40]
+
     rows = b.STORE.q("SELECT * FROM settings_log ORDER BY id DESC LIMIT 15")
-    return "\n".join(f"{date(r['created_at'])} · {r['key']}: {(r['old_value'] or 'پیش‌فرض')[:40]} ← "
-                     f"{(r['new_value'] or 'پیش‌فرض')[:40]} · {r['actor']}" for r in rows) or "تغییری ثبت نشده.", \
+    return "\n".join(f"{date(r['created_at'])} · {conf.title_of(r['key'])}: {text(r['key'], r['old_value'])} ← "
+                     f"{text(r['key'], r['new_value'])} · {r['actor']}" for r in rows) or "تغییری ثبت نشده.", \
         [back("p:set:0")]
 
 
@@ -440,7 +513,8 @@ NEEDS = {"dash": "reports.view", "bots": ("bots.view", "bots.manage"), "bot": ("
          "ch": "channels.manage", "chadd": "channels.manage", "chdel": "channels.manage", "chdely": "channels.manage",
          "reps": ("reports.view", "finance.view"), "rep": ("reports.view", "finance.view"),
          "ex": "finance.view", "exadd": "finance.approve", "exdel": "finance.approve", "exdely": "finance.approve",
-         "res": "reports.view", "set": "settings.manage", "sv": "settings.manage", "slog": "settings.manage",
+         "res": "reports.view", "slog": "settings.manage", "notex": "users.note",
+         **{a: "settings.manage" for a in ("set", "sg", "st", "sv", "sd", "sw")},
          "bk": "system.backup", "bky": "system.backup", "find": "users.view", "job": "downloads.manage", "ud": "users.view",
          "act": "users.view", "note": "users.note", "msg": "broadcast.send",
          "q": "plans.manage", "cpl": "plans.manage", "cp": "plans.manage", "cpy": "plans.manage"}
@@ -482,6 +556,7 @@ async def on_panel(update, ctx):
             view = channels_view(max(0, int(args[0])))
         elif action == "chadd":
             return await ask(update, ctx, ("p_ch",), "لینک یا شناسه‌ی کانال و در صورت نیاز شماره‌ی ربات را بفرست.\n"
+                             "مثال: https://t.me/c/123456/7 1\n"
                              "فقط کانالی که صاحبش اجازه‌ی استفاده‌ی مشترک داده.", "p:ch:0")
         elif action == "chdel":
             view = (f"مجوز کانال {int(args[0])} برداشته شود؟ لینک‌های دیگران باطل می‌شوند.",
@@ -521,11 +596,20 @@ async def on_panel(update, ctx):
         elif action == "secerr":
             view = errors_view(max(0, int(args[0])))
         elif action == "set":
-            view = settings_view(max(0, int(args[0])))
-        elif action == "sv":
+            view = settings_view()
+        elif action == "sg":
+            view = group_view(int(args[0]))
+        elif action in ("st", "sv"):
+            return await setting_view(update, ctx, actor, args[0])
+        elif action in ("sd", "sw"):
             may_set(actor, args[0])
-            return await ask(update, ctx, ("p_set", args[0]),
-                             f"{conf.SPECS[args[0]].description}\nمقدار تازه (- یعنی پیش‌فرض):", "p:set:0")
+            if action == "sw" and not conf.SPECS[args[0]].switch:
+                raise core.UserError("این تنظیم روشن/خاموش نیست.")
+            change_setting(actor, args[0], "" if action == "sd" else ("1" if args[1] == "1" else "0"))
+            return await setting_view(update, ctx, actor, args[0])
+        elif action == "notex":
+            b.STORE.set_note(int(args[0]), int(args[1]), "", actor)
+            view = ("✅ یادداشت پاک شد.", [profile_back(int(args[0]), int(args[1]))])
         elif action == "slog":
             view = settings_log()
         elif action == "bk":
@@ -536,21 +620,29 @@ async def on_panel(update, ctx):
             b.STORE.audit(actor, "backup", name)
             view = (f"✅ {name}", [HOME])
         elif action == "find":
-            return await ask(update, ctx, ("p_find",), "شناسه‌ی عددی یا @نام کاربر را بفرست.", "adm:users:all:0")
+            return await ask(update, ctx, ("p_find",), "شناسه‌ی عددی یا @نام کاربر را بفرست. مثال: 123456789 یا @ali", "adm:users:all:0")
         elif action == "job":
-            return await ask(update, ctx, ("p_job",), "شماره‌ی Job را بفرست.", "adm:dl:active:0")
+            return await ask(update, ctx, ("p_job",), "شماره‌ی دانلود را بفرست. مثال: 125", "adm:dl:active:0")
         elif action == "ud":
             view = user_downloads(int(args[0]), int(args[1]), max(0, int(args[2])))
         elif action == "act":
             view = user_activity(int(args[0]), int(args[1]))
         elif action in ("note", "msg"):
-            title = "یادداشت (- یعنی پاک شود)" if action == "note" else "متن پیام به کاربر"
-            return await ask(update, ctx, (f"p_{action}", int(args[0]), int(args[1])), f"{title} را بفرست.",
-                             f"adm:u:{int(args[0])}:{int(args[1])}")
+            bot_id, uid = int(args[0]), int(args[1])
+            extra = ()
+            if action == "note":
+                current = (b.STORE.user(bot_id, uid) or {"note": None})["note"]
+                text = (f"📝 یادداشتی که فقط مدیرها می‌بینند.\nمقدار فعلی: {current or 'خالی'}\n"
+                        "مثال: مشتری قدیمی؛ تخفیف داده شود.\nمتن تازه را بفرست.")
+                extra = ([Btn("🗑 پاک‌کردن یادداشت", callback_data=f"p:notex:{bot_id}:{uid}")],) if current else ()
+            else:
+                text = ("✉️ متن پیام به کاربر را بفرست. همان متن با عنوان «پیام مدیریت» به او می‌رسد.\n"
+                        "مثال: واریزت تأیید شد.")
+            return await ask(update, ctx, (f"p_{action}", bot_id, uid), text, f"adm:u:{bot_id}:{uid}", extra)
         elif action == "q":
             sub_row(int(args[0]))
             return await ask(update, ctx, ("p_quota", int(args[0])),
-                             "چند گیگابایت به حجم اضافه شود؟ منفی یعنی کم شود.", f"fin:s:{int(args[0])}")
+                             "چند گیگابایت به حجم اضافه شود؟ منفی یعنی کم شود.\nمثال: 5 یا -2", f"fin:s:{int(args[0])}")
         elif action == "cpl":
             view = plan_choices(int(args[0]))
         elif action == "cp":
@@ -594,10 +686,8 @@ async def on_input(update, ctx, state):
             b.STORE.add_expense(title, number(amount), uid)
             view = expenses_view(uid, 0)
         elif kind == "p_set":
-            may_set(uid, state[1])
-            b.STORE.set_setting(state[1], "" if text == "-" else text, uid)
-            b.STORE.audit(uid, "set", state[1])
-            view = settings_view(list(conf.SPECS).index(state[1]) // PAGE)
+            change_setting(uid, state[1], "" if text == "-" else text)
+            view = saved_view(state[1])
         elif kind == "p_find":
             from sarfix_users import user_button
             rows = b.STORE.find_users(text)
@@ -613,7 +703,7 @@ async def on_input(update, ctx, state):
             if not b.STORE.user(state[1], state[2]) or not application:
                 raise core.UserError("کاربر پیدا نشد یا ربات خاموش است.")
             try:
-                await application.bot.send_message(state[2], f"📨 پیام مدیریت:\n{text[:3500]}")
+                await application.bot.send_message(state[2], tx.t("notice.admin_message", body=text[:3500]))
                 result = "✅ پیام فرستاده شد."
             except TelegramError:
                 result = "❌ ارسال نشد (شاید کاربر ربات را بسته)."

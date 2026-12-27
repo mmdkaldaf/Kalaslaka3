@@ -11,6 +11,10 @@ SQLite و فایل‌ها روی Volume مسیر `/data`، وب‌سرور aioht
 | `sarfix_finance.py` | صفحه‌های دکمه‌ای مالی: خرید، کیف پول، پنل مالی |
 | `sarfix_panel.py` | پنل مدیریت دکمه‌ای |
 | `sarfix_growth.py` | صفحه‌های دکمه‌ای رشد: دعوت، نمایندگی، کد، کمپین |
+| `sarfix_commands.py` | منوی دستورهای «/» جدا برای هر نقش |
+| `sarfix_texts.py` | متن‌ها، اسم دکمه‌ها و چیدمان پیش‌فرض |
+| `sarfix_editor.py` | ویرایشگر متن و دکمه در پنل مالک |
+| `sarfix_tutorial.py` | «📚 آموزش» و منوی اصلی درون‌پیامی |
 | `sarfix_platform.py` | دیتابیس: Tenant، پلن، کیف پول، دفترکل، معرف، مجوز کانال |
 | `sarfix_migrations.py` | ساختار دیتابیس، Migration و پشتیبان پیش از آن |
 | `sarfix_users.py` | حساب کاربر، پنل کاربران و مدیران |
@@ -137,7 +141,7 @@ SQLite و فایل‌ها روی Volume مسیر `/data`، وب‌سرور aioht
 
 ```
 pip install -r requirements.txt
-for t in test_core test_app test_platform test_security test_deploy; do python $t.py; done
+for t in test_core test_app test_platform test_security test_deploy test_ui; do python $t.py; done
 ```
 
 تست‌ها Bot API و Reader ساختگی دارند و جای آزمایش واقعی در تلگرام را نمی‌گیرند.

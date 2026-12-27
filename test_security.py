@@ -187,7 +187,8 @@ class SecurityPage(Flow):
         _, buttons = await self.press(self.mother, 1, "adm:home")
         self.assertIn("p:sec", buttons)
         text, buttons = await self.press(self.mother, 1, "p:sec")
-        self.assertIn("TOKEN_ENCRYPTION_KEY", text)
+        self.assertIn("کلید رمزنگاری", text)
+        self.assertNotIn("TOKEN_ENCRYPTION_KEY", text)
         for secret in (rs.KEY, rs.BOT_TOKEN):
             self.assertNotIn(secret, text)
         self.assertEqual({d for d in buttons if d.startswith("p:sec")}, {"p:secint", "p:secrt", "p:secerr:0", "p:sec"})
@@ -336,7 +337,7 @@ class UpgradeV9(unittest.TestCase):
         old.db.execute("INSERT INTO blocks (bot_id, user_id) VALUES (-1, 7)")
         old.db.close()
         s = platform.Platform(path)
-        self.assertEqual((version(path), version(path + ".before-v9")), (9, 8))
+        self.assertEqual((version(path), version(path + ".before-v10")), (10, 8))
         self.assertTrue(s.is_blocked(0, 7))
         s.db.execute("INSERT OR IGNORE INTO blocks (bot_id, user_id) VALUES (-1, 8)")  # دستور نسخه‌ی قبل
         self.assertTrue(s.is_blocked(0, 8))
