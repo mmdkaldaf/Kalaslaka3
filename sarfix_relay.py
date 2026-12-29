@@ -18,6 +18,7 @@ TIMEOUT = 60            # ثانیه برای باز کردن منبع یا رس
 CACHE = 60              # ثانیه؛ پیام پیداشده برای درخواست‌های بعدی همان لینک
 _pool = {}              # نام Reader -> اتصال مشترک
 _found = {}             # کلید لینک -> (انقضا، نام Reader، پیام)
+ACTIVE = {}             # شماره‌ی لینک -> تعداد دریافت در حال ارسال
 
 
 class Gone(Exception):
@@ -26,6 +27,20 @@ class Gone(Exception):
 
 class Unavailable(Exception):
     """خطای گذرا؛ کمی بعد دوباره."""
+
+
+def acquire(link_id, per_link, total):
+    """جای یک اتصال؛ False یعنی سقف همین لینک یا کل سرویس پر است."""
+    if ACTIVE.get(link_id, 0) >= per_link or sum(ACTIVE.values()) >= total:
+        return False
+    ACTIVE[link_id] = ACTIVE.get(link_id, 0) + 1
+    return True
+
+
+def release(link_id):
+    ACTIVE[link_id] -= 1
+    if not ACTIVE[link_id]:
+        del ACTIVE[link_id]
 
 
 @asynccontextmanager

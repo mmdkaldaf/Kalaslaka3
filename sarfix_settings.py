@@ -62,6 +62,10 @@ SPECS = {
                                   low=1, high=100, env="private_max"),
     "max_concurrent": Spec("دانلود هم‌زمان کل سرویس", "چند دریافت هم‌زمان از تلگرام انجام شود. عدد بالا حافظه "
                            "(و در حالت ذخیره، فضا) بیشتری می‌خواهد.", "3", low=1, high=10, env="max_concurrent"),
+    "stream_total": Spec("اتصال هم‌زمان دانلود (کل)", "چند دریافتِ بدون ذخیره هم‌زمان به کاربران فرستاده شود؛ بیشتر از "
+                         "آن پیام «کمی بعد دوباره» (کد 503) می‌گیرد.", "32", "32", 1, 500),
+    "stream_per_link": Spec("اتصال هم‌زمان هر لینک", "هر لینک چند اتصال هم‌زمان داشته باشد (مدیر دانلودها چند تکه را "
+                            "موازی می‌گیرد).", "8", "8", 1, 64),
     "save_files": Spec("ذخیره‌ی فایل روی سرور", "خاموش (پیش‌فرض): فایل هم‌زمان از تلگرام خوانده و به کاربر فرستاده "
                        "می‌شود و چیزی روی دیسک نوشته نمی‌شود. روشن: فایل اول روی Volume ذخیره می‌شود.",
                        "خاموش", "0", 0, 1, switch=True),
@@ -111,7 +115,7 @@ GROUPS = (
                 "max_bots_per_user",
                 "error_reports")),
     ("📥 دانلود و لینک", ("save_files", "free_daily_mb", "max_file_mb", "public_ttl_hours", "private_ttl_minutes",
-                          "private_max_downloads", "max_concurrent", "max_queue_jobs", "download_timeout_minutes",
+                          "private_max_downloads", "max_concurrent", "stream_total", "stream_per_link", "max_queue_jobs", "download_timeout_minutes",
                           "retry_count", "max_active_links")),
     ("🎁 دعوت و پورسانت", ("referral_enabled", "ref_levels", "ref_fixed", "ref_min_purchase", "ref_max",
                             "ref_first_only", "ref_plans", "ref_hold_days", "cost_percent", "min_withdraw")),

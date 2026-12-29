@@ -117,7 +117,7 @@ SQLite و نشست‌ها روی Volume مسیر `/data`، وب‌سرور aioht
 کلیدهای `/set`: `open_public`، `cost_percent`، `ref_levels` (مثل `10,5`)، `max_bots_per_user`، `min_withdraw`،
 `rate_per_minute`، `payment_info`، `support`، `currency`،
 `free_daily_mb`، `max_file_mb`، `public_ttl_hours`، `private_ttl_minutes`، `private_max_downloads`، `max_concurrent`،
-`save_files` (0)، `max_queue_jobs` (20)، `download_timeout_minutes` (30)، `retry_count` (2)، `max_active_links` (20).
+`save_files` (0)، `stream_total` (32)، `stream_per_link` (8)، `max_queue_jobs` (20)، `download_timeout_minutes` (30)، `retry_count` (2)، `max_active_links` (20).
 محدودیت‌های دانلود تا وقتی تنظیم نشده‌اند از متغیر محیطی خوانده می‌شوند؛ `/set کلید` بدون مقدار به پیش‌فرض برمی‌گرداند.
 
 ## پلن و پرداخت

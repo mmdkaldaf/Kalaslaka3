@@ -52,6 +52,7 @@ class Relay(tp.Engine):
         self.reader = self.tg = Telegram()
         relay._found.clear()
         relay._pool.clear()
+        relay.ACTIVE.clear()
         self.http = TestClient(TestServer(a.make_web_app()))
         await self.http.start_server()
         more = [mock.patch.object(relay, "CHUNK", STEP), mock.patch.object(stream, "BACKOFF", 0)]
@@ -124,6 +125,59 @@ class Relay(tp.Engine):
         r.close()  # اینترنت کاربر قطع شد
         status, body, _ = await self.get(url, Range="bytes=1000-")
         self.assertEqual((status, first + body), (206, DATA))
+
+    async def held(self, url):
+        """دریافتی که وسط کار مانده و جایش را نگه داشته."""
+        r = await self.http.get(url)
+        await r.content.readexactly(STEP)
+        return r
+
+    async def freed(self):
+        for _ in range(100):
+            if not relay.ACTIVE:
+                return
+            await asyncio.sleep(0.02)
+        self.fail(f"slots not released: {relay.ACTIVE}")
+
+    async def test_connections_per_link_are_capped_and_refusal_costs_nothing(self):
+        self.assertEqual((self.s.setting("stream_per_link"), self.s.setting("stream_total")), ("8", "32"))
+        self.s.set_setting("stream_per_link", "2")
+        self.s.grant(77, 0, 1)
+        url = "/d/" + (await self.say(self.mother, 5, "https://t.me/c/77/5")).split("/d/")[-1].split()[0]
+        self.tg.gate = asyncio.Event()
+        one = await self.held(url)
+        two = await self.held(url)
+        used = self.row()["downloads"]
+        status, _, headers = await self.get(url)
+        self.assertEqual((status, headers["Retry-After"], self.row()["downloads"]), (503, "10", used))
+        self.assertEqual((await self.get(url, "HEAD"))[0], 200)  # HEAD جا نمی‌گیرد
+        one.close()
+        self.tg.gate.set()
+        self.assertEqual(await two.read(), DATA[STEP:])
+        await self.freed()
+        self.assertEqual((await self.get(url, Range="bytes=5-"))[:2], (206, DATA[5:]))
+
+    async def test_total_connections_are_capped_across_links(self):
+        self.s.set_setting("stream_total", "1")
+        mine = await self.url(5, 5)
+        theirs = await self.url(6, 6)
+        self.tg.gate = asyncio.Event()
+        one = await self.held(mine)
+        self.assertEqual((await self.get(theirs))[0], 503)
+        one.close()  # قطع کاربر هم جا را پس می‌دهد
+        self.tg.gate.set()
+        await self.freed()
+        self.assertEqual((await self.get(theirs))[:2], (200, DATA))
+
+    async def test_failed_source_releases_its_slot(self):
+        self.s.set_setting("stream_total", "1")
+        url = await self.url()
+        msg, self.tg.msg = self.tg.msg, None
+        self.assertEqual((await self.get(url))[0], 410)
+        self.tg.msg = msg
+        relay._found.clear()
+        self.assertEqual(relay.ACTIVE, {})
+        self.assertEqual((await self.get(url))[:2], (200, DATA))
 
     async def test_error_in_the_middle_continues_from_the_same_byte(self):
         url = await self.url()

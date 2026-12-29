@@ -465,12 +465,17 @@ async def handle_dl(request: web.Request):
     info = link_info(row) if row and not on_disk else None
     present = on_disk or bool(info)
     nbytes = requested_bytes(request, row) if present and request.method != "HEAD" else 0
-    source = None
+    source = slot = None
     try:
         # منبع پیش از شمردن دریافت باز می‌شود تا خطای تلگرام از سقف دفعات لینک کم نکند
         if info and nbytes and not (row["deleted"] or row["revoked"] or row["expires_at"] <= time.time()):
             if not granted(row):
                 raise web.HTTPGone(text="این لینک در دسترس نیست.")
+            if not relay.acquire(row["id"], int(STORE.setting("stream_per_link")),
+                                 int(STORE.setting("stream_total"))):
+                raise web.HTTPServiceUnavailable(text="اتصال هم‌زمان زیاد است؛ کمی بعد دوباره امتحان کن.",
+                                                 headers={"Retry-After": "10"})
+            slot = row["id"]
             source = telegram_file(row, info)
             try:
                 await source.open()
@@ -487,6 +492,8 @@ async def handle_dl(request: web.Request):
             raise web.HTTPNotFound()
         return await send_file(request, row, on_disk, source or (info and telegram_file(row, info)))
     finally:
+        if slot:
+            relay.release(slot)
         if source:
             await source.close()
 
