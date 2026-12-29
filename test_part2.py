@@ -84,10 +84,9 @@ class Files(Flow):
                  {"photo": [{"file_id": "f", "file_unique_id": "u", "width": 1, "height": 1}]},
                  {"video": {"file_id": "f", "file_unique_id": "u", "width": 1, "height": 1, "duration": 1},
                   "forward_origin": {"type": "hidden_user", "sender_user_name": "x", "date": 1}})
-        with mock.patch.object(downloads.rs, "load", lambda: {}):
-            for content in kinds:
-                out = await self.send_file(self.mother, 5, **content)
-                self.assertIn("/d/", out, content)
+        for content in kinds:
+            out = await self.send_file(self.mother, 5, **content)
+            self.assertIn("/d/", out, content)
         self.assertEqual(self.used(5), len(tp.base.DATA) * len(kinds))
         link = self.s.one("SELECT * FROM links ORDER BY id DESC")
         self.assertEqual((link["scope"], link["user_id"], link["max_downloads"]), ("upload", 5, None))
@@ -96,13 +95,8 @@ class Files(Flow):
 
     async def test_large_file_within_limit_and_over_limit(self):
         self.s.set_plan("free", "volume_bytes", 500 * tp.MB)
-        with mock.patch.object(a.shutil, "disk_usage", lambda p: NS(free=10 ** 10)):
-            self.assertIn("/d/", await self.send_file(self.mother, 5, size=100 * tp.MB))  # بالای 20MB
-            self.assertIn("سقف مجاز", await self.send_file(self.mother, 5, size=5000 * tp.MB))
-        with mock.patch.object(a.shutil, "disk_usage", lambda p: NS(free=tp.MB)):
-            self.assertIn("/d/", await self.send_file(self.mother, 5, size=20 * tp.MB))  # پیش‌فرض: بدون دیسک
-            self.s.set_setting("save_files", "1")
-            self.assertIn("فضای سرور", await self.send_file(self.mother, 5, size=30 * tp.MB))
+        self.assertIn("/d/", await self.send_file(self.mother, 5, size=100 * tp.MB))  # بالای 20MB
+        self.assertIn("سقف مجاز", await self.send_file(self.mother, 5, size=5000 * tp.MB))
 
     async def test_protected_and_foreign_messages_are_refused(self):
         document = {"file_id": "f", "file_unique_id": "u"}
@@ -119,7 +113,7 @@ class Files(Flow):
         self.assertIn("سهمیه", await self.send_file(self.mother, 5))
         job = self.s.job(self.s.history(0, 5)[0]["id"])
         self.assertTrue(downloads.can_retry(job))
-        self.assertEqual(downloads.info_of(job), downloads.upload_info(job["msg_id"]))
+        self.assertEqual(job["chat"], downloads.UPLOAD)
 
     async def test_child_bot_file_uses_child_token_and_is_tenant_scoped(self):
         await self.say(self.mother, 100, f"/newbot {tp.CHILD_TOKEN}")
@@ -365,11 +359,10 @@ class Receipts(TopUp):
         self.assertEqual(len(self.to_admin("sendDocument")), 1)
 
     async def test_other_files_and_users_without_invoice_still_get_links(self):
-        with mock.patch.object(downloads.rs, "load", lambda: {}):
-            await self.say(self.mother, 6, "/start")
-            self.assertIn("/d/", await self.send_file(self.mother, 6, photo=self.PHOTO))
-            await self.invoice()
-            self.assertIn("/d/", await self.send_file(self.mother, 5))  # سند غیرتصویری بدون «پرداخت کردم»
+        await self.say(self.mother, 6, "/start")
+        self.assertIn("/d/", await self.send_file(self.mother, 6, photo=self.PHOTO))
+        await self.invoice()
+        self.assertIn("/d/", await self.send_file(self.mother, 5))  # سند غیرتصویری بدون «پرداخت کردم»
         self.assertEqual(self.status(), "waiting")
 
     async def test_same_caption_from_two_users_is_not_a_duplicate(self):
@@ -441,8 +434,7 @@ for _name in [n for n in Receipts.__dict__ if n.startswith("test_")]:
 class Revoke(Flow):
     async def test_revoke_by_button_needs_permission_and_confirmation(self):
         await self.say(self.mother, 5, "/start")
-        with mock.patch.object(downloads.rs, "load", lambda: {}):
-            await self.send_file(self.mother, 5)
+        await self.send_file(self.mother, 5)
         usable = lambda: downloads.usable(1)
         self.assertIn("adm:rv:1", (await self.press(self.mother, 1, "adm:dj:1"))[1])
         await self.press(self.mother, 5, "adm:rvy:1")  # کاربر عادی
@@ -453,7 +445,7 @@ class Revoke(Flow):
         await self.press(self.mother, 5, "rep:1")
         report = next(p for _, n, p in tp.FakeTelegram.calls if n == "sendMessage" and str(p["chat_id"]) == "1")
         self.assertEqual(tp.callbacks(report), ["adm:rv:1"])
-        self.assertIn("باطل و فایل حذف شد", (await self.press(self.mother, 1, "adm:rvy:1"))[0])
+        self.assertIn("باطل شد", (await self.press(self.mother, 1, "adm:rvy:1"))[0])
         self.assertFalse(usable())
         self.assertIn("قبلاً", (await self.press(self.mother, 1, "adm:rvy:1"))[0])
 
@@ -531,7 +523,7 @@ class Backup(tp.BotFlow):
         await self.say(self.mother, 5, "/start")
         name, data = backup.pack(bots.backup())
         self.assertNotIn(b"SQLite format", data)
-        self.assertNotIn(bots.rs.BOT_TOKEN.encode(), data)
+        self.assertNotIn(bots.config.BOT_TOKEN.encode(), data)
         await self.say(self.mother, 6, "/start")
         self.assertIn("کاربران: 1", backup.inspect(data))
         await backup.restore(data, 1)
@@ -543,7 +535,7 @@ class Backup(tp.BotFlow):
     async def test_daily_run_sends_to_owner_once(self):
         await bots.backup_once()
         sent = self.documents()
-        self.assertEqual([p["chat_id"] for p in sent], [bots.rs.OWNER_ID])
+        self.assertEqual([p["chat_id"] for p in sent], [bots.config.OWNER_ID])
         self.assertTrue(self.s.one("SELECT 1 FROM audit WHERE action = 'backup_auto'"))
 
     async def test_button_under_the_backup_file_opens_a_new_message(self):

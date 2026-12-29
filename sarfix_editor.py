@@ -176,7 +176,7 @@ def known(key):
 async def on_editor(update, ctx):
     q = update.callback_query
     actor = update.effective_user.id
-    if actor != b.rs.OWNER_ID:
+    if actor != b.config.OWNER_ID:
         return await q.answer("فقط مالک.", show_alert=True)
     _, action, *args = q.data.split(":")
     try:
@@ -259,7 +259,7 @@ async def on_editor(update, ctx):
 async def on_input(update, ctx, state):
     """متن تازه: بررسی و پیش‌نمایش؛ تا «ذخیره» زده نشود چیزی عوض نمی‌شود."""
     uid, key = update.effective_user.id, state[1]
-    if b.tenant(ctx) != 0 or uid != b.rs.OWNER_ID:
+    if b.tenant(ctx) != 0 or uid != b.config.OWNER_ID:
         raise core.UserError("مجوز این کار را نداری.")
     value = update.message.text.strip()
     if state[0] == "e_color":

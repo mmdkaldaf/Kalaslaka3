@@ -48,7 +48,7 @@ class ErrorReporter(logging.Handler):
 
     def send(self, text):
         markup = InlineKeyboardMarkup([[Btn("🧯 خطاهای اخیر", callback_data="p:secerr:0")]])
-        task = self.loop.create_task(b.notify(0, b.rs.OWNER_ID, text, reply_markup=markup))
+        task = self.loop.create_task(b.notify(0, b.config.OWNER_ID, text, reply_markup=markup))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 

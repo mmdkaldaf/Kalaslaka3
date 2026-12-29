@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""SARFIX — پنل مدیریت (p:): داشبورد، ربات‌ها، کانال‌ها، گزارش‌ها، هزینه‌ها، تنظیمات، منابع و عملیات کاربر.
+"""SARFIX — پنل مدیریت (p:): داشبورد، ربات‌ها، گزارش‌ها، هزینه‌ها، تنظیمات، منابع و عملیات کاربر.
 فقط ربات مادر. مجوز هر دکمه و هر ورودی متنی دوباره در سرور بررسی می‌شود."""
-import os, json, shutil, sqlite3, tempfile, time, asyncio
+import os, shutil, sqlite3, tempfile, time, asyncio
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from telegram import InlineKeyboardButton as Btn
 from telegram.error import TelegramError
 
-import reader_setup_bot as rs
+import sarfix_config as config
 import sarfix_backup as backup_files
 import sarfix_bots as b
 import sarfix_core as core
@@ -43,7 +43,7 @@ def files_size():
 
 # ---------------- منوی اصلی ----------------
 def home_buttons(uid):
-    owner = uid == b.rs.OWNER_ID
+    owner = uid == b.config.OWNER_ID
     may = lambda *ps: any(b.can(uid, p) for p in ps)
     items = [
         (may("reports.view"), "📊 داشبورد", "p:dash"),
@@ -55,8 +55,6 @@ def home_buttons(uid):
         (may("finance.view", "plans.manage"), "💳 مالی و اشتراک", "fin:home"),
         (may("plans.manage", "agents.manage", "settings.manage", "finance.approve"), "🌱 کد و نمایندگان", "gr:home"),
         (may("downloads.manage"), "📥 دانلودها", "adm:dl:active:0"),
-        (owner, "🧩 Readerها", "adm:rd"),
-        (may("channels.manage"), "🔐 کانال‌های مجاز", "p:ch:0"),
         (may("reports.view", "finance.view"), "📈 گزارش‌ها", "p:reps"),
         (may("reports.view"), "🚦 منابع و سلامت", "p:res"),
         (may("settings.manage"), "⚙️ تنظیمات", "p:set:0"),
@@ -139,17 +137,6 @@ def bot_view(actor, bot_id):
     return text, buttons + [back("p:bots:0")]
 
 
-# ---------------- کانال‌ها ----------------
-def channels_view(page):
-    total = val("SELECT COUNT(*) FROM grants")
-    rows = b.STORE.q("SELECT * FROM grants ORDER BY created_at DESC LIMIT ? OFFSET ?", PAGE, page * PAGE)
-    lines = [f"{g['chat_id']} · ربات {'همه' if g['bot_id'] == -1 else g['bot_id']} · {date(g['created_at'])}"
-             for g in rows]
-    buttons = [[Btn(f"🗑 {g['chat_id']}", callback_data=f"p:chdel:{g['chat_id']}")] for g in rows]
-    buttons += nav("p:ch", page, total) + [[Btn("➕ افزودن کانال", callback_data="p:chadd")], HOME]
-    return f"🔐 کانال‌های مجاز: {total}\n" + "\n".join(lines), buttons
-
-
 # ---------------- گزارش‌ها ----------------
 def reports_menu(actor):
     rows = [[Btn(title, callback_data=f"p:rep:{k}:30")] for k, (title, need) in REPORTS.items() if b.can(actor, need)]
@@ -176,9 +163,7 @@ def report_downloads(since):
     top = b.STORE.q("SELECT user_id, SUM(bytes) s FROM jobs WHERE created_at >= ? GROUP BY user_id "
                     "HAVING s > 0 ORDER BY s DESC LIMIT 5", since)
     lines += ["پرمصرف‌ها:"] + [f"  {x['user_id']} · {core.human_bytes(x['s'])}" for x in top]
-    top = b.STORE.q("SELECT chat, COUNT(*) c FROM jobs WHERE created_at >= ? AND chat IS NOT NULL "
-                    "AND COALESCE(private, 0) = 0 GROUP BY chat ORDER BY c DESC LIMIT 5", since)
-    return lines + ["منابع عمومی پرتکرار:"] + [f"  {x['chat']} · {x['c']}" for x in top]
+    return lines
 
 
 def report_finance(since):
@@ -214,11 +199,6 @@ def report_tech(since):
     lines = [f"در صف و در حال دانلود: {b.STORE.active_jobs()}",
              f"ربات‌های در حال اجرا: {len(b.CHILDREN)}", "خطاهای دانلود:"]
     lines += [f"  {(r['error'] or '')[:60]} × {r['c']}" for r in errors] or ["  موردی نیست."]
-    lines.append("Readerها:")
-    for label in rs.load():
-        row = b.STORE.reader_state(label)
-        lines.append(f"  {label}: {'غیرفعال' if row and row['disabled'] else 'فعال'}"
-                     + (f" · آخرین خطا {row['last_error']}" if row and row["last_error"] else ""))
     return lines
 
 
@@ -263,7 +243,7 @@ def resources_view():
              f"{b.STORE.one('PRAGMA quick_check')[0]}",
              f"حافظه‌ی برنامه: {core.human_bytes(memory) if memory else '—'}",
              f"دانلود جاری و صف: {b.STORE.active_jobs()} از {b.STORE.setting('max_queue_jobs')}",
-             f"ربات‌های در حال اجرا: {len(b.CHILDREN)} · Readerها: {len(rs.load())}",
+             f"ربات‌های در حال اجرا: {len(b.CHILDREN)}",
              f"پیام در صف ارسال: {val('SELECT COUNT(*) FROM deliveries WHERE status = ?', 'pending')}",
              "آخرین پشتیبان: " + stamp(latest[1] if latest else None)]
     return "\n".join(lines), [[Btn("🔄 تازه‌سازی", callback_data="p:res")], HOME]
@@ -322,7 +302,7 @@ async def public_check():
 
 
 # ---------------- امنیت (فقط مالک) ----------------
-CATEGORIES = {"telegram": "تلگرام", "reader": "Reader", "database": "دیتابیس", "storage": "فایل و دیسک",
+CATEGORIES = {"telegram": "تلگرام", "database": "دیتابیس", "storage": "فایل و دیسک",
               "network": "شبکه", "internal": "داخلی"}
 
 
@@ -333,9 +313,9 @@ def stamp(ts):
 def security_view():
     """فقط وضعیت تنظیم‌ها؛ مقدار هیچ کلیدی نشان داده نمی‌شود."""
     now = int(time.time())
-    checks = ((bool(rs.fernet), "کلید رمزنگاری"),
+    checks = ((bool(config.fernet), "کلید رمزنگاری"),
               (b.CFG.base_url.startswith("https://"), "آدرس عمومی با https"),
-              (rs.DATA == "/data", "ذخیره روی Volume"))
+              (config.DATA == "/data", "ذخیره روی Volume"))
     latest = b.latest_backup()
     blocked = val("SELECT COUNT(DISTINCT user_id) FROM blocks WHERE until IS NULL OR until > ?", now)
     lines = ["🔒 امنیت"] + [f"{'✅' if ok else '⚠️'} {title}" for ok, title in checks]
@@ -369,15 +349,10 @@ def restore_drill():
             shutil.copy2(latest[0], path)
             copy = platform.Platform(path)
             try:
-                # فایل‌های دانلود در پشتیبان نیستند؛ نبودنشان در این آزمایش خطا حساب نمی‌شود
-                problems = copy.integrity_problems(files=False)
+                problems = copy.integrity_problems()
                 counts = [copy.one(f"SELECT COUNT(*) FROM {t}")[0] for t in ("users", "bots", "ledger")]
             finally:
                 copy.db.close()
-        readers = os.path.join(b.BACKUP_DIR, os.path.basename(rs.FILE) + ".bak")
-        if os.path.exists(readers):
-            with open(readers, encoding="utf-8") as f:
-                json.load(f)
     except (OSError, ValueError, RuntimeError, sqlite3.Error) as e:
         code = b.record_error(e, "بازیابی آزمایشی")
         return f"❌ {name} قابل بازیابی نیست. کد پیگیری: {code}"
@@ -399,7 +374,7 @@ def errors_view(page):
 def may_set(actor, key):
     if key not in conf.SPECS:
         raise core.UserError("تنظیم ناشناخته")
-    if key in conf.OWNER_ONLY and actor != b.rs.OWNER_ID:
+    if key in conf.OWNER_ONLY and actor != b.config.OWNER_ID:
         raise core.UserError("این تنظیم را فقط مالک تغییر می‌دهد.")
 
 
@@ -525,7 +500,6 @@ def sub_row(sub_id):
 # مجوز لازم هر دکمه؛ مقدار تاپل یعنی «یکی از این‌ها»
 NEEDS = {"dash": "reports.view", "bots": ("bots.view", "bots.manage"), "bot": ("bots.view", "bots.manage"),
          "ban": "bots.manage", "bany": "bots.manage",
-         "ch": "channels.manage", "chadd": "channels.manage", "chdel": "channels.manage", "chdely": "channels.manage",
          "reps": ("reports.view", "finance.view"), "rep": ("reports.view", "finance.view"),
          "ex": "finance.view", "exadd": "finance.approve", "exdel": "finance.approve", "exdely": "finance.approve",
          "res": "reports.view", "slog": "settings.manage", "notex": "users.note",
@@ -543,7 +517,7 @@ async def on_panel(update, ctx):
     actor = update.effective_user.id
     needs = NEEDS.get(action, ())
     needs = (needs,) if isinstance(needs, str) else needs
-    allowed = (actor == b.rs.OWNER_ID if action in OWNER_ONLY
+    allowed = (actor == b.config.OWNER_ID if action in OWNER_ONLY
                else action == "help" or any(b.can(actor, p) for p in needs))
     if not allowed:
         return await q.answer("مجوز این کار را نداری.", show_alert=True)
@@ -567,18 +541,6 @@ async def on_panel(update, ctx):
             await q.answer()
             await b.set_ban(actor, bot_id, value)
             view = bot_view(actor, bot_id)
-        elif action == "ch":
-            view = channels_view(max(0, int(args[0])))
-        elif action == "chadd":
-            return await ask(update, ctx, ("p_ch",), "لینک یا شناسه‌ی کانال و در صورت نیاز شماره‌ی ربات را بفرست.\n"
-                             "مثال: https://t.me/c/123456/7 1\n"
-                             "فقط کانالی که صاحبش اجازه‌ی استفاده‌ی مشترک داده.", "p:ch:0")
-        elif action == "chdel":
-            view = (f"مجوز کانال {int(args[0])} برداشته شود؟ لینک‌های دیگران باطل می‌شوند.",
-                    [[Btn("بله، برداشته شود", callback_data=f"p:chdely:{args[0]}")], back("p:ch:0")])
-        elif action == "chdely":
-            b.STORE.ungrant(int(args[0]), actor, keep_user=b.rs.OWNER_ID)
-            view = channels_view(0)
         elif action == "reps":
             view = reports_menu(actor)
         elif action == "rep":
@@ -628,15 +590,15 @@ async def on_panel(update, ctx):
         elif action == "slog":
             view = settings_log()
         elif action == "bk":
-            view = ("از دیتابیس و Readerها پشتیبان گرفته شود؟\nهر روز هم خودکار گرفته و نسخه‌ی رمزشده‌اش برای "
+            view = ("از دیتابیس پشتیبان گرفته شود؟\nهر روز هم خودکار گرفته و نسخه‌ی رمزشده‌اش برای "
                     "مالک فرستاده می‌شود.", [[Btn("بله", callback_data="p:bky")], HOME])
-            if actor == b.rs.OWNER_ID:
+            if actor == b.config.OWNER_ID:
                 view[1].insert(1, [Btn("♻️ بازیابی از فایل", callback_data="p:rst")])
         elif action == "bky":
             name = os.path.basename(b.backup())
             b.STORE.audit(actor, "backup", name)
             view = (f"✅ {name}", [HOME])
-            if actor == b.rs.OWNER_ID:
+            if actor == b.config.OWNER_ID:
                 await backup_files.send(os.path.join(b.BACKUP_DIR, name))
         elif action == "rst":
             return await ask(update, ctx, ("p_restore",),
@@ -690,13 +652,13 @@ async def on_panel(update, ctx):
     await show(update, *view)
 
 
-INPUT_NEEDS = {"p_ch": "channels.manage", "p_ex": "finance.approve", "p_set": "settings.manage",
+INPUT_NEEDS = {"p_ex": "finance.approve", "p_set": "settings.manage",
                "p_find": "users.view", "p_job": "downloads.manage", "p_note": "users.note", "p_msg": "broadcast.send", "p_quota": "plans.manage",
                "p_restore": "system.backup"}
 
 
 async def on_input(update, ctx, state):
-    """از on_link صدا زده می‌شود. خطا = همان سؤال باز می‌ماند."""
+    """از on_text صدا زده می‌شود. خطا = همان سؤال باز می‌ماند."""
     kind, text = state[0], update.message.text.strip()
     uid = update.effective_user.id
     if b.tenant(ctx) != 0 or not b.can(uid, INPUT_NEEDS[kind]):
@@ -704,18 +666,7 @@ async def on_input(update, ctx, state):
     try:
         if kind == "p_restore":
             raise core.UserError("فایل ‎.backup را بفرست، نه متن.")
-        if kind == "p_ch":
-            parts = text.split()
-            try:
-                chat = b.chat_id_of(parts[0])
-                bot_id = int(parts[1]) if len(parts) > 1 else -1
-            except (ValueError, IndexError):
-                raise core.UserError("لینک خصوصی یا شناسه‌ی عددی کانال را بفرست.")
-            if bot_id not in (-1, 0) and not b.STORE.bot(bot_id):
-                raise core.UserError("ربات پیدا نشد.")
-            b.STORE.grant(chat, bot_id, uid)
-            view = channels_view(0)
-        elif kind == "p_ex":
+        if kind == "p_ex":
             amount, _, title = text.partition(" ")
             b.STORE.add_expense(title, number(amount), uid)
             view = expenses_view(uid, 0)

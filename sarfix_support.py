@@ -153,7 +153,7 @@ def staff_view(actor, ticket_id, page=0):
 
 
 def handlers_of_tickets():
-    ids = [b.rs.OWNER_ID] + [r["user_id"] for r in b.STORE.q("SELECT user_id FROM admins")]
+    ids = [b.config.OWNER_ID] + [r["user_id"] for r in b.STORE.q("SELECT user_id FROM admins")]
     return [i for i in ids if b.can(i, "tickets.manage")]
 
 
@@ -264,7 +264,7 @@ async def on_staff(update, ctx):
             view = staff_view(actor, int(args[0]))
         elif action == "as":
             staff_view(actor, int(args[0]))
-            buttons = [[Btn(f"{uid}" + (" (مالک)" if uid == b.rs.OWNER_ID else ""),
+            buttons = [[Btn(f"{uid}" + (" (مالک)" if uid == b.config.OWNER_ID else ""),
                             callback_data=f"ta:asy:{int(args[0])}:{uid}")] for uid in handlers_of_tickets()]
             view = (f"تیکت #{int(args[0])} به چه کسی ارجاع شود؟", buttons + [back(f"ta:v:{int(args[0])}:0")])
         elif action == "asy":
@@ -285,7 +285,7 @@ async def on_staff(update, ctx):
 
 # ---------------- ورودی متنی و پیوست ----------------
 async def on_input(update, ctx, state):
-    """از on_link و on_media صدا زده می‌شود. خطا = همان سؤال باز می‌ماند."""
+    """از on_text و on_media صدا زده می‌شود. خطا = همان سؤال باز می‌ماند."""
     kind, message = state[0], update.message
     bot_id, uid = b.tenant(ctx), update.effective_user.id
     if kind in ("t_staff", "t_note", "t_find") and (bot_id != 0 or not b.can(uid, "tickets.manage")):

@@ -1,4 +1,4 @@
-"""حالت پیش‌فرض: ارسال مستقیم از تلگرام بدون دیسک — Range، ادامه، خطا، مجوز و پاکسازی فایل‌های قبلی."""
+"""ارسال مستقیم فایل فورواردشده از تلگرام بدون دیسک — Range، ادامه، خطا، سقف‌ها و محافظت."""
 import os, asyncio, unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace as NS
@@ -10,27 +10,28 @@ from telethon import TelegramClient, functions, types
 from telethon.sessions import StringSession
 
 import test_platform as tp
-import test_part2 as part2
 import sarfix_app as a
 import sarfix_bots as bots
 import sarfix_downloads as downloads
 import sarfix_relay as relay
 import sarfix_stream as stream
-import reader_setup_bot as rs
 
 DATA = tp.base.DATA
 STEP = 64 * 1024  # قطعه‌ی کوچک تا چند قطعه و مرزها آزموده شوند
+BOT_READER = bots.bot_reader  # نسخه‌ی واقعی؛ Engine آن را ساختگی می‌کند
 
 
 class Telegram(tp.base.Reader):
     """iter_download ساختگی با همان قرارداد: قطعه‌ها از offset مضرب request_size."""
 
     def __init__(self):
-        super().__init__()
+        super().__init__(uid=5)
+        self.lookups, self.running, self.peak = 0, 0, 0
         self.offsets, self.fail_at, self.failures, self.gate, self.served = [], None, 0, None, 0
 
-    async def download_media(self, msg, file, progress_callback=None):
-        raise AssertionError("در حالت پیش‌فرض نباید فایلی روی دیسک دانلود شود")
+    async def get_messages(self, ent, ids):
+        self.lookups += 1
+        return await super().get_messages(ent, ids)
 
     async def iter_download(self, target, *, offset, request_size, file_size):
         assert offset % request_size == 0 and file_size == len(DATA)
@@ -41,6 +42,10 @@ class Telegram(tp.base.Reader):
                 raise ConnectionError("cut")
             if self.gate and pos >= STEP:
                 await self.gate.wait()
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+            await asyncio.sleep(0.005)
+            self.running -= 1
             self.served += 1
             yield DATA[pos:pos + request_size]
 
@@ -48,10 +53,8 @@ class Telegram(tp.base.Reader):
 class Relay(tp.Engine):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.s.set_setting("save_files", "")  # پیش‌فرض
         self.reader = self.tg = Telegram()
         relay._found.clear()
-        relay._pool.clear()
         relay.ACTIVE.clear()
         self.http = TestClient(TestServer(a.make_web_app()))
         await self.http.start_server()
@@ -65,8 +68,8 @@ class Relay(tp.Engine):
         stream.CLOSING = False
         await super().asyncTearDown()
 
-    async def url(self, uid=5, msg=5):
-        out = await self.link(uid, msg)
+    async def url(self, uid=5, file=1):
+        out = await self.link(uid, file)
         self.assertIn("/d/", out)
         return "/d/" + out.split("/d/")[-1].split()[0]
 
@@ -80,10 +83,8 @@ class Relay(tp.Engine):
     def files(self):
         return os.listdir(a.CFG.files_dir)
 
-    async def test_default_link_is_instant_and_nothing_touches_disk(self):
-        self.assertFalse(a.saving_files())
-        with mock.patch.object(a.shutil, "disk_usage", lambda p: NS(free=0)):  # دیسک پر مهم نیست
-            url = await self.url()
+    async def test_link_is_instant_and_nothing_touches_disk(self):
+        url = await self.url()
         self.assertEqual((self.jobs()[0]["status"], self.row()["state"], tuple(self.used())),
                          ("done", "ready", (len(DATA), 0)))
         self.assertEqual((self.tg.offsets, self.files()), ([], []))  # هنوز چیزی از تلگرام خوانده نشده
@@ -91,7 +92,7 @@ class Relay(tp.Engine):
         self.assertEqual((status, body, headers["Content-Length"], headers["Accept-Ranges"]),
                          (200, DATA, str(len(DATA)), "bytes"))
         self.assertIn("attachment", headers["Content-Disposition"])
-        self.assertEqual((self.files(), relay._pool), ([], {}))  # اتصال Reader هم بسته شده
+        self.assertEqual(self.files(), [])
 
     async def test_ranges(self):
         url = await self.url()
@@ -111,20 +112,28 @@ class Relay(tp.Engine):
         self.assertEqual((status, body, headers["Content-Length"]), (200, b"", str(size)))
         self.assertEqual(len(self.tg.offsets), before)
 
-    async def test_parallel_ranges_share_one_reader_and_resume_after_disconnect(self):
+    async def test_parallel_ranges_share_one_lookup_and_resume_after_disconnect(self):
         url = await self.url()
-        opened = len(self.calls)
+        looked = self.tg.lookups
         self.tg.gate = asyncio.Event()
         r = await self.http.get(url)
         first = await r.content.readexactly(1000)
         other = asyncio.create_task(self.get(url, Range=f"bytes={2 * STEP}-"))
         await asyncio.sleep(0.1)
-        self.assertEqual(len(self.calls) - opened, 1)
+        self.assertEqual(self.tg.lookups - looked, 1)
         self.tg.gate.set()
         self.assertEqual((await other)[1], DATA[2 * STEP:])
         r.close()  # اینترنت کاربر قطع شد
         status, body, _ = await self.get(url, Range="bytes=1000-")
         self.assertEqual((status, first + body), (206, DATA))
+
+    async def test_concurrent_telegram_fetches_follow_the_setting(self):
+        urls = [await self.url(file=n) for n in (1, 2, 3)]
+        self.s.set_setting("max_concurrent", "1")
+        self.tg.peak = 0
+        got = await asyncio.gather(*(self.get(u) for u in urls))
+        self.assertEqual([g[1] for g in got], [DATA] * 3)
+        self.assertEqual(self.tg.peak, 1)
 
     async def held(self, url):
         """دریافتی که وسط کار مانده و جایش را نگه داشته."""
@@ -142,8 +151,7 @@ class Relay(tp.Engine):
     async def test_connections_per_link_are_capped_and_refusal_costs_nothing(self):
         self.assertEqual((self.s.setting("stream_per_link"), self.s.setting("stream_total")), ("8", "32"))
         self.s.set_setting("stream_per_link", "2")
-        self.s.grant(77, 0, 1)
-        url = "/d/" + (await self.say(self.mother, 5, "https://t.me/c/77/5")).split("/d/")[-1].split()[0]
+        url = await self.url()
         self.tg.gate = asyncio.Event()
         one = await self.held(url)
         two = await self.held(url)
@@ -159,8 +167,8 @@ class Relay(tp.Engine):
 
     async def test_total_connections_are_capped_across_links(self):
         self.s.set_setting("stream_total", "1")
-        mine = await self.url(5, 5)
-        theirs = await self.url(6, 6)
+        mine = await self.url(5, 1)
+        theirs = await self.url(6, 2)
         self.tg.gate = asyncio.Event()
         one = await self.held(mine)
         self.assertEqual((await self.get(theirs))[0], 503)
@@ -195,26 +203,22 @@ class Relay(tp.Engine):
         self.tg.failures = 0  # بعداً ادامه می‌دهد
         self.assertEqual(got + (await self.get(url, Range=f"bytes={2 * STEP}-"))[1], DATA)
 
-    async def test_unavailable_source_does_not_spend_a_private_download(self):
-        self.s.grant(77, 0, 1)
-        url = "/d/" + (await self.say(self.mother, 5, "https://t.me/c/77/5")).split("/d/")[-1].split()[0]
-        msg = self.tg.msg
-        self.tg.msg = None
+    async def test_unavailable_source_does_not_count_a_download(self):
+        url = await self.url()
+        msg, self.tg.msg = self.tg.msg, None
         self.assertEqual((await self.get(url))[0], 410)  # پیام پاک شده
         self.tg.msg = msg
         relay._found.clear()
 
         @asynccontextmanager
-        async def down(label=None):
+        async def down(bot_id):
             raise ConnectionError("down")
             yield
 
-        with mock.patch.object(rs, "reader", down):
+        with mock.patch.object(bots, "bot_reader", down):
             status, _, headers = await self.get(url)
         self.assertEqual((status, headers["Retry-After"], self.row()["downloads"]), (503, "10", 0))
         self.assertEqual((await self.get(url))[:2], (200, DATA))
-        self.assertEqual((await self.get(url))[0], 200)
-        self.assertEqual((await self.get(url))[0], 410)  # سقف دو دریافت
 
     async def test_protection_revocation_and_block_are_checked_on_every_fetch(self):
         url = await self.url()
@@ -245,7 +249,7 @@ class Relay(tp.Engine):
 
     async def test_changed_media_is_refused(self):
         url = await self.url()
-        self.tg.msg.document = NS(id=99)
+        self.tg.docs = dict.fromkeys(self.tg.docs, 99)
         self.assertEqual((await self.get(url))[0], 410)
 
     async def test_same_user_again_is_one_link_one_charge(self):
@@ -254,83 +258,49 @@ class Relay(tp.Engine):
         self.assertEqual((self.s.one("SELECT COUNT(*) c FROM links")["c"], tuple(self.used())), (1, (len(DATA), 0)))
         self.assertEqual((await self.get(one))[1], DATA)
 
-    async def test_old_files_are_deleted_and_old_links_keep_working(self):
-        self.s.set_setting("save_files", "1")  # لینکی که نسخه‌ی قبل روی دیسک ساخته
-        saver = tp.base.Reader()
-        self.reader = saver
-        url = await self.url()
-        self.assertTrue(os.path.exists(self.row()["path"]))
-        for name in ("abc.part", "orphan.part.bin", "leftover"):
-            open(os.path.join(a.CFG.files_dir, name), "wb").close()
-        keep = [os.path.join(a.CFG.data, n) for n in ("readers.json", "sarfix.db", "sarfix.db.before-v1")]
-        made = [p for p in keep if not os.path.exists(p)]
-        for p in made:
-            open(p, "wb").close()
-        self.s.set_setting("save_files", "")
-        self.reader = self.tg
-        self.assertEqual(a.sweep(), (0, 4))
-        self.s.recover(a.CFG.files_dir)
-        self.assertEqual(self.files(), [])
-        self.assertTrue(all(os.path.exists(p) for p in keep))
-        self.assertEqual((await self.get(url, Range="bytes=5-"))[:2], (206, DATA[5:]))
-        self.assertEqual(tuple(self.used()), (len(DATA), 0))
-        for p in made:
-            os.remove(p)
+    async def test_forwarded_file_over_20mb_streams_through_the_bots_own_session(self):
+        """مسیر کامل با bot_reader واقعی: ورود با توکن ربات، پیام، و Range از انتهای فایل بزرگ."""
+        big = os.urandom(21 * tp.MB + 123)
+        tg = Telegram()
+        tg.msg.file.size, tg.msg.file.name = len(big), "فیلم.mp4"
+        tg.data = big
+        logins = []
 
-    async def test_disk_download_interrupted_by_the_deploy_finishes_without_disk(self):
-        self.s.set_setting("save_files", "1")
-        started = asyncio.Event()
+        class Client:
+            def __init__(self, *args, **kwargs):
+                self.on = False
 
-        class Slow(tp.base.Reader):
-            async def download_media(self, msg, file, progress_callback=None):
-                with open(file, "wb") as f:
-                    f.write(DATA[:10])
-                started.set()
-                await asyncio.sleep(30)
+            def is_connected(self):
+                return self.on
 
-        self.reader = Slow()
-        await self.link(5, wait=False)
-        await asyncio.wait_for(started.wait(), 5)
-        await downloads.shutdown()
-        self.s.set_setting("save_files", "")
-        self.reader = self.tg
-        self.s.recover(a.CFG.files_dir)
-        a.sweep()
-        await downloads.resume()
-        await self.settle()
-        url = a.link_url(self.row())
-        self.assertEqual((self.jobs()[0]["status"], self.row()["state"], tuple(self.used()), self.files()),
-                         ("done", "ready", (len(DATA), 0), []))
-        self.assertEqual((await self.get(url.replace(a.CFG.base_url, "")))[1], DATA)
+            async def start(self, bot_token):
+                logins.append(bot_token)
+                self.on = True
 
-    async def test_sent_file_streams_through_the_bot(self):
-        part2.FILES.clear()
-        msg = NS(id=1, peer_id=NS(user_id=5), photo=None, document=True, noforwards=False,
-                 file=NS(size=len(DATA), name="فیلم.mp4", ext=".mp4"))
-        tg = self.tg
+            async def disconnect(self):
+                self.on = False
 
-        class Bot:
-            async def get_messages(self, ent, ids):
-                return msg
+            get_messages = tg.get_messages
 
-            iter_download = tg.iter_download
+            async def iter_download(self, target, *, offset, request_size, file_size):
+                assert offset % request_size == 0 and file_size == len(big)
+                tg.offsets.append(offset)
+                for pos in range(offset, len(big), request_size):
+                    yield big[pos:pos + request_size]
 
-        @asynccontextmanager
-        async def bot_reader(bot_id):
-            yield Bot()
-
-        with mock.patch.object(bots, "bot_reader", bot_reader):
-            self.n += 1
-            update = {"update_id": self.n, "message": {
-                "message_id": self.n, "date": 1, "chat": {"id": 5, "type": "private"},
-                "from": {"id": 5, "is_bot": False, "first_name": "u"},
-                "document": {"file_id": "f", "file_unique_id": "u"}}}
-            await self.mother.process_update(tp.Update.de_json(update, self.mother.bot))
-            await self.settle()
-            text = "\n".join(str(p.get("text", "")) for _, _, p in tp.FakeTelegram.calls)
-            url = "/d/" + text.split("/d/")[-1].split()[0]
-            self.assertEqual((await self.get(url, Range="bytes=7-"))[:2], (206, DATA[7:]))
-        self.assertEqual(self.files(), [])
+        self.s.set_plan("free", "volume_bytes", 100 * tp.MB)
+        self.reader = tg
+        with mock.patch.object(bots, "bot_reader", BOT_READER), mock.patch.object(bots, "TelegramClient", Client), \
+                mock.patch.object(relay, "CHUNK", 512 * 1024):
+            url = await self.url()
+            start = 20 * tp.MB + 7
+            status, body, headers = await self.get(url, Range=f"bytes={start}-")
+            self.assertEqual((status, body, headers["Content-Range"]),
+                             (206, big[start:], f"bytes {start}-{len(big) - 1}/{len(big)}"))
+            self.assertEqual(tg.offsets[-1], 20 * tp.MB)
+            self.assertEqual((await self.get(url))[:2], (200, big))
+            await bots.close_reader(0)
+        self.assertEqual((logins, self.files()), ([self.mother.bot.token], []))
 
 
 class RealTelethon(unittest.IsolatedAsyncioTestCase):
@@ -350,7 +320,7 @@ class RealTelethon(unittest.IsolatedAsyncioTestCase):
         self.client._call = call
 
     async def read(self, msg, offset, size):
-        source = relay.TelegramFile("k", size, [], None, a.Gate(lambda: 3), 1, None)
+        source = relay.TelegramFile("k", size, None, None, a.Gate(lambda: 3), 1)
         source.client, source.msg = self.client, msg
         return b"".join([bytes(c) async for c in source.chunks(offset)])
 

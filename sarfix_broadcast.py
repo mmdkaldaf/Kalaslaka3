@@ -6,7 +6,7 @@ import asyncio, os, re, secrets, time
 from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup, InputFile
 from telegram.error import RetryAfter, TelegramError
 
-import reader_setup_bot as rs
+import sarfix_config as config
 import sarfix_bots as b
 import sarfix_core as core
 import sarfix_finance as fin
@@ -286,5 +286,5 @@ async def send_due(limit=20):
             os.remove(media_path(r["id"]))
         text = f"پیام #{r['id']}: موفق {r['sent']}، ناموفق {r['failed']}" + \
                (f"، متوقف‌شده {r['cancelled']}" if r["cancelled"] else "")
-        for uid in {rs.OWNER_ID, r["created_by"] or rs.OWNER_ID}:
+        for uid in {config.OWNER_ID, r["created_by"] or config.OWNER_ID}:
             await b.notify(0, uid, text)

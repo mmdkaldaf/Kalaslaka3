@@ -394,7 +394,7 @@ def three(text):
 
 
 async def on_input(update, ctx, state):
-    """از on_link صدا زده می‌شود. مجوز دوباره بررسی می‌شود؛ خطا = همان سؤال باز می‌ماند."""
+    """از on_text صدا زده می‌شود. مجوز دوباره بررسی می‌شود؛ خطا = همان سؤال باز می‌ماند."""
     kind, text = state[0], update.message.text.strip()
     bot_id, uid = b.tenant(ctx), update.effective_user.id
     staff = {"g_new": lambda: may_code(uid, state[1]), "g_cf": lambda: bool(code_row(uid, state[1])),

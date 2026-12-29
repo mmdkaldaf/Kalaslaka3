@@ -1,27 +1,10 @@
 # -*- coding: utf-8 -*-
-"""SARFIX — منطق خالص و قابل‌تست: لینک‌ها، توکن امضاشده، سیاست دسترسی، سهمیه، ذخیره‌ی لینک‌ها.
+"""SARFIX — منطق خالص و قابل‌تست: توکن امضاشده، سهمیه، ذخیره‌ی لینک‌ها.
 (بدون وابستگی به تلگرام؛ SQL با پارامترهای :name تا بعداً به PostgreSQL منتقل شود.)"""
-import os, re, hmac, base64, hashlib, secrets, sqlite3, time
-
-LINK = re.compile(r"(?:https?://)?t\.me/(?:(c)/(\d+)|([A-Za-z0-9_]{4,}))/(?:\d+/)?(\d+)")
-INVITE = re.compile(r"t\.me/(?:\+|joinchat/)([A-Za-z0-9_-]+)")
-
+import os, hmac, base64, hashlib, secrets, sqlite3, time
 
 class UserError(Exception):
     """خطایی که متنش مستقیم به کاربر نشان داده می‌شود."""
-
-
-def parse_link(text):
-    m = LINK.search(text or "")
-    if not m:
-        return None
-    private, cid, name, mid = m.groups()
-    return {"private": bool(private), "chat": int(cid) if private else name, "msg_id": int(mid)}
-
-
-def parse_invite(text):
-    m = INVITE.search(text or "")
-    return m.group(1) if m else None
 
 
 # ---------- توکن امضاشده ----------
@@ -68,19 +51,6 @@ def jalali(ts, tz_min=0):
         days = (days - 1) % 365
     jm, jd = (1 + days // 31, 1 + days % 31) if days < 186 else (7 + (days - 186) // 30, 1 + (days - 186) % 30)
     return f"{jy}/{jm:02d}/{jd:02d}"
-
-
-def decide_access(*, is_private, protected, requester_id, owner_id, granted):
-    """خروجی: (مجاز؟، دلیل). Protected هرگز مجاز نیست."""
-    if protected:
-        return False, "protected"
-    if not is_private:
-        return True, "public"
-    if requester_id == owner_id:
-        return True, "owner"
-    if granted:
-        return True, "grant"
-    return False, "private_not_authorized"
 
 
 # ---------- روز سهمیه ----------

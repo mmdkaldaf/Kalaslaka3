@@ -271,7 +271,7 @@ def migrate(db, path):
 
 def downgrade_v13(path):
     """برگشت نسخه‌ی ۱۳ به ۱۲ (سرویس باید خاموش باشد). اجرای دوباره کاری نمی‌کند.
-    پیش از آن پشتیبان `.before-down-v13` ساخته می‌شود؛ Readerها در readers.json کنار دیتابیس می‌مانند."""
+    پیش از آن پشتیبان `.before-down-v13` ساخته می‌شود؛ کد فعلی دیگر از Reader استفاده نمی‌کند."""
     db = sqlite3.connect(path, isolation_level=None)
     try:
         if db.execute("PRAGMA user_version").fetchone()[0] != 13:

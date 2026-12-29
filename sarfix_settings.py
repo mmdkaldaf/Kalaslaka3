@@ -54,25 +54,16 @@ SPECS = {
                           low=0, high=1024 * 1024, env="free_daily", unit=MB),
     "max_file_mb": Spec("سقف حجم هر فایل (مگابایت)", "فایل بزرگ‌تر از این دانلود نمی‌شود. سقف پلن کاربر مقدم است.",
                         "400", low=1, high=4096, env="max_file", unit=MB),
-    "public_ttl_hours": Spec("اعتبار لینک عمومی (ساعت)", "لینک دانلود پیام کانال عمومی تا چند ساعت کار می‌کند.",
+    "public_ttl_hours": Spec("اعتبار لینک (ساعت)", "لینک دانلود فایل تا چند ساعت کار می‌کند.",
                              "24", low=1, high=720, env="public_ttl", unit=3600),
-    "private_ttl_minutes": Spec("اعتبار لینک خصوصی (دقیقه)", "لینک دانلود کانال خصوصی تا چند دقیقه کار می‌کند.",
-                                "60", low=1, high=1440, env="private_ttl", unit=60),
-    "private_max_downloads": Spec("دفعات دانلود لینک خصوصی", "هر لینک خصوصی چند بار قابل دریافت است.", "2",
-                                  low=1, high=100, env="private_max"),
     "max_concurrent": Spec("دانلود هم‌زمان کل سرویس", "چند دریافت هم‌زمان از تلگرام انجام شود. عدد بالا حافظه "
-                           "(و در حالت ذخیره، فضا) بیشتری می‌خواهد.", "3", low=1, high=10, env="max_concurrent"),
-    "stream_total": Spec("اتصال هم‌زمان دانلود (کل)", "چند دریافتِ بدون ذخیره هم‌زمان به کاربران فرستاده شود؛ بیشتر از "
+                           "بیشتری می‌خواهد.", "3", low=1, high=10, env="max_concurrent"),
+    "stream_total": Spec("اتصال هم‌زمان دانلود (کل)", "چند دانلود هم‌زمان به کاربران فرستاده شود؛ بیشتر از "
                          "آن پیام «کمی بعد دوباره» (کد 503) می‌گیرد.", "32", "32", 1, 500),
     "stream_per_link": Spec("اتصال هم‌زمان هر لینک", "هر لینک چند اتصال هم‌زمان داشته باشد (مدیر دانلودها چند تکه را "
                             "موازی می‌گیرد).", "8", "8", 1, 64),
-    "save_files": Spec("ذخیره‌ی فایل روی سرور", "خاموش (پیش‌فرض): فایل هم‌زمان از تلگرام خوانده و به کاربر فرستاده "
-                       "می‌شود و چیزی روی دیسک نوشته نمی‌شود. روشن: فایل اول روی Volume ذخیره می‌شود.",
-                       "خاموش", "0", 0, 1, switch=True),
     "max_queue_jobs": Spec("سقف صف دانلود", "تعداد کل دانلودهای در صف و در حال اجرا؛ بیشتر از آن کاربر پیام "
                            "«سرور شلوغ است» می‌گیرد.", "20", "20", 1, 500),
-    "download_timeout_minutes": Spec("مهلت هر دانلود (دقیقه)", "اگر دریافت فایل بیشتر از این طول بکشد متوقف "
-                                     "می‌شود.", "30", "30", 1, 600),
     "retry_count": Spec("تلاش دوباره پس از خطا", "پس از خطای موقت (مثل قطعی شبکه) چند بار دوباره امتحان شود.",
                         "2", "2", 0, 5),
     "max_active_links": Spec("سقف لینک فعال هر کاربر", "لینک‌های فعال و دانلودهای جاری هر کاربر با هم.",
@@ -114,8 +105,8 @@ GROUPS = (
     ("🏠 عمومی", ("maintenance", "maintenance_message", "open_public", "support", "currency", "rate_per_minute", "flood_suspend_minutes",
                 "max_bots_per_user",
                 "error_reports")),
-    ("📥 دانلود و لینک", ("save_files", "free_daily_mb", "max_file_mb", "public_ttl_hours", "private_ttl_minutes",
-                          "private_max_downloads", "max_concurrent", "stream_total", "stream_per_link", "max_queue_jobs", "download_timeout_minutes",
+    ("📥 دانلود و لینک", ("free_daily_mb", "max_file_mb", "public_ttl_hours",
+                          "max_concurrent", "stream_total", "stream_per_link", "max_queue_jobs",
                           "retry_count", "max_active_links")),
     ("🎁 دعوت و پورسانت", ("referral_enabled", "ref_levels", "ref_fixed", "ref_min_purchase", "ref_max",
                             "ref_first_only", "ref_plans", "ref_hold_days", "cost_percent", "min_withdraw")),

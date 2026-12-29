@@ -9,7 +9,7 @@ import sarfix_bots as bots
 import sarfix_commands as cmds
 import sarfix_settings as conf
 import sarfix_texts as tx
-import reader_setup_bot as rs
+import sarfix_config as config
 
 
 def menus(calls):
@@ -52,14 +52,14 @@ class Commands(UiFlow):
         found = menus(self.calls())
         default = next(c for n, scope, c in found if scope == "default")
         self.assertIn("start", default)
-        for hidden in ("admin", "set", "addreader", "ban", "welcome"):
+        for hidden in ("admin", "set", "addadmin", "ban", "welcome"):
             self.assertNotIn(hidden, default)
-        owner = next(c for n, scope, c in found if scope == rs.OWNER_ID)
-        self.assertTrue({"admin", "set", "addreader", "ban", "addadmin"} <= set(owner))
+        owner = next(c for n, scope, c in found if scope == config.OWNER_ID)
+        self.assertTrue({"admin", "set", "ban", "addadmin"} <= set(owner))
         support = next(c for n, scope, c in found if scope == 50)
         self.assertIn("admin", support)
         self.assertIn("finduser", support)
-        for hidden in ("ban", "set", "addreader", "ok_topup"):
+        for hidden in ("ban", "set", "addadmin", "ok_topup"):
             self.assertNotIn(hidden, support)
         self.assertLessEqual(len(owner), 100)
 
@@ -152,9 +152,9 @@ class Editor(UiFlow):
         self.assertEqual(tx.t("wallet.topup_sent", number="{number}"), "واریز {number} ثبت شد")
 
     async def test_edited_error_text_is_shown(self):
-        self.s.set_ui_text("err.invite_link", "این لینک دعوت است؛ لینک پیام بفرست.", 1)
-        self.assertEqual(await self.say(self.mother, 9, "https://t.me/+abcdefghijk"),
-                         "❌ این لینک دعوت است؛ لینک پیام بفرست.")
+        self.s.set_ui_text("err.bad_command", "این دستور درست نیست.", 1)
+        self.assertEqual(await self.say(self.mother, 1, "/refund 999999999999999999999999"),
+                         "این دستور درست نیست.")
 
     async def test_only_owner_may_edit(self):
         self.s.set_role(50, "admin", 1)
@@ -221,14 +221,14 @@ class Guide(UiFlow):
         self.s.set_setting("payment_info", "کارت", 1)
         await self.press(self.mother, 9, "w:top")
         await self.press(self.mother, 9, "home")
-        self.assertIn("t.me/name/123", await self.say(self.mother, 9, "100000"))
+        self.assertIn("خود فایل را فوروارد کن", await self.say(self.mother, 9, "100000"))
 
     async def test_errors_say_how_to_fix(self):
         for key in tx.SOLUTIONS:
             self.assertIn("💡", tx.TEXTS[f"err.{key}"][2], key)
-        reply = await self.say(self.mother, 9, "https://t.me/+abcdefghijk")
+        reply = await self.say(self.mother, 1, "/refund 999999999999999999999999")
         self.assertIn("💡", reply)
-        self.assertIn("Copy Link", reply)
+        self.assertIn("/tutorial", reply)
 
 
 class Search(base.BotFlow):
@@ -321,11 +321,11 @@ class ErrorReports(base.BotFlow):
         return [p for _, n, p in base.FakeTelegram.calls if n == "sendMessage" and "خطای ربات" in p["text"]]
 
     async def test_owner_gets_one_report_without_secrets(self):
-        sent = await self.report(bots.rs.BOT_TOKEN)
-        self.assertEqual([p["chat_id"] for p in sent], [bots.rs.OWNER_ID])
+        sent = await self.report(bots.config.BOT_TOKEN)
+        self.assertEqual([p["chat_id"] for p in sent], [bots.config.OWNER_ID])
         for part in ("KeyError", "test_ui.py", "E7"):
             self.assertIn(part, sent[0]["text"])
-        self.assertNotIn(bots.rs.BOT_TOKEN, json.dumps(sent[0]))
+        self.assertNotIn(bots.config.BOT_TOKEN, json.dumps(sent[0]))
 
     async def test_can_be_switched_off(self):
         self.s.set_setting("error_reports", "0")

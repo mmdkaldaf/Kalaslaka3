@@ -5,7 +5,7 @@ import asyncio
 from telegram import Bot, InlineKeyboardButton as Btn
 from telegram.error import TelegramError
 
-import reader_setup_bot as rs
+import sarfix_config as config
 import sarfix_bots as b
 import sarfix_core as core
 import sarfix_texts as tx
@@ -71,17 +71,17 @@ async def create(update, ctx, text):
         await update.message.delete()
     except TelegramError:
         pass
-    if not found or not rs.fernet:
+    if not found or not config.fernet:
         raise core.UserError(BAD_TOKEN)
     token = found.group(0)
     try:
         me = await Bot(token).get_me()
     except TelegramError:  # متن خطا شامل توکن است؛ ثبت نمی‌شود
         raise core.UserError("تلگرام این توکن را نپذیرفت.") from None
-    if me.id == int(rs.BOT_TOKEN.split(":")[0]):
+    if me.id == int(config.BOT_TOKEN.split(":")[0]):
         raise core.UserError("این توکن ربات مادر است.")
     uid = update.effective_user.id
-    bot_id = b.STORE.add_bot(uid, me.id, me.username, rs.fernet.encrypt(token.encode()).decode())
+    bot_id = b.STORE.add_bot(uid, me.id, me.username, config.fernet.encrypt(token.encode()).decode())
     b.STORE.audit(uid, "newbot", bot_id)
     ok = await b.start_child(bot_id)
     import sarfix_commands as cmds
@@ -177,7 +177,7 @@ async def on_button(update, ctx):
 
 
 async def on_input(update, ctx, ask):
-    """متن‌های منتظر (از on_link). خطا = همان سؤال باز می‌ماند."""
+    """متن‌های منتظر (از on_text). خطا = همان سؤال باز می‌ماند."""
     uid, tenant, message = update.effective_user.id, b.tenant(ctx), update.message
     try:
         if ask[0] == "bot_token":
