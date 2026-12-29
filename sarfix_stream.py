@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
-"""SARFIX — دانلود Streaming: یک دریافت مشترک از تلگرام برای هر فایل و ارسال هم‌زمان از همان فایلِ در حال رشد.
+"""SARFIX — ارسال فایل به کاربر با پشتیبانی Range.
 
-فایل در حال دریافت `<path>.part` است و فقط پس از کامل شدن با rename به `<path>` می‌رسد. وضعیت هر لینک
+حالت پیش‌فرض (serve_remote): مستقیم از تلگرام، بدون ذخیره روی دیسک (sarfix_remote).
+حالت ذخیره روی دیسک (serve، تنظیم save_to_disk): یک دریافت مشترک از تلگرام برای هر فایل و ارسال هم‌زمان از همان
+فایلِ در حال رشد. فایل در حال دریافت `<path>.part` است و فقط پس از کامل شدن با rename به `<path>` می‌رسد. وضعیت هر لینک
 (fetching / ready / failed) در دیتابیس است؛ تا وقتی ready نشده، آخرین بایت فرستاده نمی‌شود، پس دریافت
 ناقص هیچ‌وقت به‌عنوان فایل کامل به کاربر نمی‌رسد."""
-import os, time, asyncio, mimetypes
+import os, time, asyncio, logging, mimetypes
 from email.utils import formatdate
 from urllib.parse import quote
 from aiohttp import web
@@ -117,9 +119,8 @@ def _open(path):
     return None
 
 
-async def serve(request, row, refresh, log):
-    """refresh() ردیف تازه‌ی لینک را می‌دهد، یا None اگر دیگر نباید ادامه داد.
-    log(sent, ok) پس از ارسال بدنه."""
+def _response(request, row):
+    """(پاسخ با سرآیندها، شروع، پایان). برای 416 پاسخ کامل است و بدنه ندارد."""
     status, pos, stop = byte_range(request, row)
     name = row["filename"]
     headers = {
@@ -130,17 +131,68 @@ async def serve(request, row, refresh, log):
         "Content-Security-Policy": "default-src 'none'"}
     if status == 416:
         headers["Content-Range"] = f"bytes */{row['size']}"
-        return web.Response(status=416, headers=headers)
+        return web.Response(status=416, headers=headers), 0, 0
     if status == 206:
         headers["Content-Range"] = f"bytes {pos}-{stop - 1}/{row['size']}"
     response = web.StreamResponse(status=status, headers=headers)
     response.content_length = stop - pos
+    return response, pos, stop
+
+
+def _finish(request, response, ok):
+    if not ok:  # با Content-Length ناقص بسته می‌شود تا مرورگر فایل را کامل حساب نکند
+        response.force_close()
+        if request.transport is not None:
+            request.transport.close()
+    return response
+
+
+def _connected(request):
+    return request.transport is not None and not request.transport.is_closing()
+
+
+async def serve_remote(request, row, refresh, log, source, first_chunk):
+    """ارسال مستقیم از تلگرام (بدون دیسک). source از همان بایت شروع Range می‌خواند و first_chunk تکه‌ی
+    اولی است که پیش از فرستادن سرآیندها گرفته شده. برای HEAD و 416 هر دو None هستند."""
+    response, pos, stop = _response(request, row)
+    if response.status == 416:
+        return response
+    await response.prepare(request)
+    if request.method == "HEAD":
+        return response
+    first, chunk, ok = pos, first_chunk, False
+    try:
+        while not CLOSING and _connected(request) and refresh() is not None:
+            chunk = chunk[:stop - pos]
+            async with asyncio.timeout(STALL):  # کاربری که نمی‌خواند اتصال تلگرام را نگه ندارد
+                await response.write(chunk)
+            pos += len(chunk)
+            if pos >= stop:
+                ok = True
+                await response.write_eof()
+                break
+            chunk = await source.read()
+    except ConnectionError:  # کاربر قطع کرد، یا تلگرام پس از چند تلاش جواب نداد؛ با Range ادامه می‌دهد
+        pass
+    except Exception as e:
+        logging.getLogger("sarfix.stream").warning("remote stream failed: %s", type(e).__name__)
+    finally:
+        log(pos - first, ok)
+    return _finish(request, response, ok)
+
+
+async def serve(request, row, refresh, log):
+    """ارسال از فایل روی دیسک. refresh() ردیف تازه‌ی لینک را می‌دهد، یا None اگر دیگر نباید ادامه داد.
+    log(sent, ok) پس از ارسال بدنه."""
+    response, pos, stop = _response(request, row)
+    if response.status == 416:
+        return response
     await response.prepare(request)
     if request.method == "HEAD":
         return response
     first, handle, moved, ok = pos, None, time.monotonic(), False
     try:
-        while pos < stop and request.transport is not None and not request.transport.is_closing():
+        while pos < stop and _connected(request):
             if row["state"] != "ready":
                 row = refresh()
                 if row is None:
@@ -172,8 +224,4 @@ async def serve(request, row, refresh, log):
         if handle:
             handle.close()
         log(pos - first, ok)
-    if not ok:  # با Content-Length ناقص بسته می‌شود تا مرورگر فایل را کامل حساب نکند
-        response.force_close()
-        if request.transport is not None:
-            request.transport.close()
-    return response
+    return _finish(request, response, ok)

@@ -60,7 +60,10 @@ SPECS = {
                                 "60", low=1, high=1440, env="private_ttl", unit=60),
     "private_max_downloads": Spec("دفعات دانلود لینک خصوصی", "هر لینک خصوصی چند بار قابل دریافت است.", "2",
                                   low=1, high=100, env="private_max"),
-    "max_concurrent": Spec("دانلود هم‌زمان کل سرویس", "چند فایل هم‌زمان از تلگرام دریافت شود. عدد بالا حافظه و "
+    "save_to_disk": Spec("ذخیره‌ی فایل روی دیسک", "خاموش (پیش‌فرض): فایل هم‌زمان از تلگرام خوانده و فرستاده می‌شود و "
+                         "چیزی روی Volume نمی‌ماند. روشن: اول روی Volume ذخیره می‌شود.", "خاموش", switch=True,
+                         env="save_to_disk"),
+    "max_concurrent": Spec("دانلود هم‌زمان کل سرویس", "در حالت ذخیره روی دیسک، چند فایل هم‌زمان از تلگرام دریافت شود. عدد بالا حافظه و "
                            "فضای بیشتری می‌خواهد.", "3", low=1, high=10, env="max_concurrent"),
     "max_queue_jobs": Spec("سقف صف دانلود", "تعداد کل دانلودهای در صف و در حال اجرا؛ بیشتر از آن کاربر پیام "
                            "«سرور شلوغ است» می‌گیرد.", "20", "20", 1, 500),
@@ -108,7 +111,7 @@ GROUPS = (
                 "max_bots_per_user",
                 "error_reports")),
     ("📥 دانلود و لینک", ("free_daily_mb", "max_file_mb", "public_ttl_hours", "private_ttl_minutes",
-                          "private_max_downloads", "max_concurrent", "max_queue_jobs", "download_timeout_minutes",
+                          "private_max_downloads", "save_to_disk", "max_concurrent", "max_queue_jobs", "download_timeout_minutes",
                           "retry_count", "max_active_links")),
     ("🎁 دعوت و پورسانت", ("referral_enabled", "ref_levels", "ref_fixed", "ref_min_purchase", "ref_max",
                             "ref_first_only", "ref_plans", "ref_hold_days", "cost_percent", "min_withdraw")),

@@ -989,6 +989,10 @@ class Platform(core.Store):
                         "AND link_id IS NOT NULL))) ORDER BY id DESC", path, bot_id, user_id, scope, chat_id,
                         int(time.time()))
 
+    def link_source(self, link_id):
+        """پیامی که فایل لینک از آن خوانده می‌شود (تازه‌ترین کاری که این لینک را داده)."""
+        return self.one("SELECT * FROM jobs WHERE link_id = ? AND chat IS NOT NULL ORDER BY id DESC", link_id)
+
     def live_link(self, link_id):
         return self.one("SELECT * FROM links WHERE id = ? AND deleted = 0 AND revoked = 0 AND state != 'failed' "
                         "AND expires_at > ?",
