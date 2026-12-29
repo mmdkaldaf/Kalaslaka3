@@ -1,7 +1,8 @@
-"""تست سرتاسری: Reader ساختگی + سرور aiohttp واقعی روی سوکت (بدون تلگرام)."""
+"""تست سرتاسری: اتصال MTProto ساختگیِ ربات + سرور aiohttp واقعی روی سوکت (بدون تلگرام)."""
 import os, tempfile, time, unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace as NS
+from unittest import mock
 
 _tmp = tempfile.mkdtemp()
 os.environ.update(BOT_TOKEN="1:test", OWNER_ID="1", API_ID="1", API_HASH="x",
@@ -9,51 +10,60 @@ os.environ.update(BOT_TOKEN="1:test", OWNER_ID="1", API_ID="1", API_HASH="x",
 os.chdir(_tmp)
 
 from aiohttp.test_utils import TestServer, TestClient
-from telethon.tl.types import Channel, ChatPhotoEmpty
 import sarfix_app as a
-import reader_setup_bot as rs
+import sarfix_bots as bots
+import sarfix_config as config
 import sarfix_core as core
+import sarfix_relay as relay
 
 DATA = os.urandom(300_000)
-CHANNEL = NS(broadcast=True, noforwards=False)
 
 
 class Reader:
-    def __init__(self, noforwards=False, name="نمونه.bin", ext=".bin", fail=False):
-        self.msg = NS(id=5, photo=None, document=True, noforwards=noforwards,
-                      file=NS(size=len(DATA), name=name, ext=ext))
-        self.fail = fail
+    """خود ربات از راه MTProto. peers و docs: برای هر شماره‌ی پیام، فرستنده و شناسه‌ی فایل."""
+
+    def __init__(self, noforwards=False, name="نمونه.bin", ext=".bin", uid=1, data=DATA):
+        self.data, self.peers, self.docs = data, {}, {}
+        self.msg = NS(photo=None, document=NS(id=1), noforwards=noforwards,
+                      file=NS(size=len(data), name=name, ext=ext))
+        self.uid = uid
 
     async def get_messages(self, ent, ids):
-        return self.msg
+        assert ent is None
+        if self.msg is None:
+            return None
+        msg = NS(**vars(self.msg), id=ids, peer_id=NS(user_id=self.peers.get(ids, self.uid)))
+        if ids in self.docs:
+            msg.document = NS(id=self.docs[ids])
+        return msg
 
-    async def download_media(self, msg, file, progress_callback=None):
-        if not os.path.splitext(file)[1]:
-            file += msg.file.ext
-        with open(file, "wb") as f:
-            f.write(DATA[:10] if self.fail else DATA)
-        if self.fail:
-            raise ConnectionError("cut")
-        return file
+    async def iter_download(self, target, *, offset, request_size, file_size):
+        for pos in range(offset, len(self.data), request_size):
+            yield self.data[pos:pos + request_size]
+
+    async def download_media(self, *args, **kwargs):
+        raise AssertionError("هیچ فایلی نباید روی دیسک دانلود شود")
 
 
-async def run(uid=1, private=False, ent=CHANNEL, reader=None):
+async def run(uid=1, reader=None, msg_id=5, bot_id=0):
+    """همان کاری که صف دانلود برای یک فایل فورواردشده انجام می‌دهد."""
+    reader = reader or Reader(uid=uid)
+
     @asynccontextmanager
     async def cm():
-        yield reader or Reader()
+        yield reader
 
-    async def resolve(c, info):
-        return ent
-
-    info = {"private": private, "chat": "x", "msg_id": 5}
-    return await a.process_link(info, uid, a.CFG, a.STORE, cm, resolve)
+    job = a.STORE.new_job(bot_id, uid, core.quota_day(time.time(), a.CFG.reset_hour, a.CFG.tz_min))
+    a.STORE.set_job(job, chat="@upload", msg_id=msg_id, private=0)
+    return await a.process_file(msg_id, uid, a.CFG, a.STORE, cm, bot_id=bot_id, job_id=job)
 
 
 def reset():
     """هر تست از صفر: فایل‌ها و لینک‌های تست قبلی دوباره استفاده نشوند."""
-    a.STORE.db.execute("DELETE FROM quota")
-    a.STORE.db.execute("DELETE FROM links")
-    a.STORE.set_setting("save_files", "1")  # این تست‌ها حالت ذخیره روی دیسک‌اند؛ پیش‌فرض در test_relay
+    for table in ("quota", "links", "jobs"):
+        a.STORE.db.execute(f"DELETE FROM {table}")
+    relay._found.clear()
+    relay.ACTIVE.clear()
     for entry in os.scandir(a.CFG.files_dir):
         os.remove(entry.path)
 
@@ -61,11 +71,23 @@ def reset():
 class E2E(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         reset()
+        self.reader = Reader()
+
+        @asynccontextmanager
+        async def bot_reader(bot_id):
+            yield self.reader
+
+        patch = mock.patch.object(bots, "bot_reader", bot_reader)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.http = TestClient(TestServer(a.make_web_app()))
         await self.http.start_server()
 
     async def asyncTearDown(self):
         await self.http.close()
+
+    async def run_file(self, **kw):
+        return await run(reader=self.reader, **kw)
 
     async def get(self, res, method="GET", **headers):
         r = await self.http.request(method, res["url"].replace("http://placeholder", ""), headers=headers)
@@ -75,77 +97,68 @@ class E2E(unittest.IsolatedAsyncioTestCase):
         day = core.quota_day(time.time(), a.CFG.reset_hour, a.CFG.tz_min)
         return a.CFG.free_daily - a.STORE.remaining(uid, day, a.CFG.free_daily)
 
-    async def test_public_download_and_quota(self):
-        res = await run()
+    async def test_instant_link_streams_without_disk_and_charges_once(self):
+        res = await self.run_file()
+        self.assertEqual((res["size"], res["max"], self.used(1)), (len(DATA), None, len(DATA)))
         status, body, headers = await self.get(res)
         self.assertEqual((status, body), (200, DATA))
         self.assertIn("attachment", headers["Content-Disposition"])
-        self.assertEqual(self.used(1), len(DATA))
         self.assertEqual((await self.get(res, Range="bytes=100-199"))[:2], (206, DATA[100:200]))
-
-    async def test_private_limit_cannot_be_bypassed(self):
-        res = await run(private=True)
         self.assertEqual((await self.get(res, "HEAD"))[0], 200)
-        self.assertEqual((await self.get(res))[0], 200)
-        self.assertEqual((await self.get(res))[0], 200)
-        other = {"X-Real-IP": "203.0.113.9"}
-        for headers in ({}, {"Range": "bytes=1-"}, {"Range": "bytes=-299999"},
-                        {"Range": "bytes=5-6", "If-Range": "Mon, 01 Jan 2001 00:00:00 GMT"}):
-            self.assertEqual((await self.get(res, **headers, **other))[0], 410, headers)
-        self.assertEqual((await self.get(res))[0], 410)
-
-    async def test_android_chrome_gets_two_downloads(self):
-        res = await run(private=True)
-        for _ in range(2):  # الگوی واقعی لاگ: کامل، سپس ادامه از وسط
-            self.assertEqual((await self.get(res))[0], 200)
-            self.assertEqual((await self.get(res, Range="bytes=120000-"))[:2], (206, DATA[120000:]))
-        self.assertEqual((await self.get(res))[0], 410)
-
-    async def test_continuation_is_bounded(self):
-        res = await run(private=True)
-        await self.get(res)
-        await self.get(res)
-        codes = [(await self.get(res, Range="bytes=1-"))[0] for _ in range(3)]
-        self.assertEqual(codes, [206, 206, 410])
-
-    async def test_resume_and_if_range(self):
-        res = await run(private=True)
-        self.assertEqual((await self.get(res))[0], 200)
-        self.assertEqual((await self.get(res, Range="bytes=150000-"))[:2], (206, DATA[150000:]))
-        old = {"Range": "bytes=5-6", "If-Range": "Mon, 01 Jan 2001 00:00:00 GMT"}
-        self.assertEqual((await self.get(res, **old))[0], 200)  # کل فایل = دریافت دوم
-        self.assertEqual((await self.get(res))[0], 410)
+        self.assertEqual((await self.run_file())["link_id"], res["link_id"])
+        self.assertEqual((self.used(1), os.listdir(a.CFG.files_dir)), (len(DATA), []))
 
     async def test_expired_revoked_forged(self):
-        res, res2 = await run(), await run()
+        res = await self.run_file()
+        self.reader.docs[6] = 2
+        res2 = await self.run_file(msg_id=6)
         a.STORE.db.execute("UPDATE links SET expires_at = 1 WHERE id = ?", (res["link_id"],))
         a.STORE.revoke(res2["link_id"])
         self.assertEqual((await self.get(res))[0], 410)
         self.assertEqual((await self.get(res2))[0], 410)
-        rows = a.STORE.expired_links()
-        for row in rows:
+        for row in a.STORE.expired_links():
             a.purge(row)
-        self.assertFalse(any(os.path.exists(r["path"]) for r in rows))
         self.assertEqual((await self.get(res))[0], 404)
         self.assertEqual((await self.get({"url": "/d/bad.token"}))[0], 404)
 
-    async def test_refusals(self):
-        for kw in (dict(ent=NS(noforwards=False)), dict(ent=NS(broadcast=True, noforwards=True)),
-                   dict(reader=Reader(noforwards=True)), dict(uid=2, private=True)):
-            with self.assertRaises(a.UserError):
-                await run(**kw)
-        self.assertEqual(self.used(1) + self.used(2), 0)
+    async def test_old_telegram_link_downloads_are_closed(self):
+        res = await self.run_file()
+        a.STORE.db.execute("UPDATE jobs SET chat = 'name' WHERE link_id = ?", (res["link_id"],))
+        status, body, _ = await self.get(res)
+        self.assertEqual(status, 410)
+        self.assertIn("فوروارد", body.decode())
 
-    async def test_no_extension_and_failed_download(self):
-        res = await run(reader=Reader(name="README", ext=".txt"))
-        self.assertEqual((await self.get(res))[1], DATA)
-        reset()
-        with self.assertRaises(ConnectionError):
-            await run(reader=Reader(fail=True))
-        self.assertEqual(self.used(1), 0)
+    async def test_refusals_cost_nothing(self):
+        protected, foreign, gone = Reader(noforwards=True), Reader(uid=2), Reader()
+        gone.msg = None
+        text, unsized = Reader(), Reader()
+        text.msg.document = None
+        unsized.msg.file.size = None
+        for reader in (protected, foreign, gone, text, unsized):
+            with self.assertRaises(a.UserError):
+                await run(reader=reader)
+        self.assertEqual((self.used(1), a.STORE.one("SELECT COUNT(*) c FROM links")["c"]), (0, 0))
+
+    async def test_reader_sessions_are_purged_and_nothing_else(self):
+        a.STORE.seen(0, 5)
+        a.STORE.post(0, 5, "wallet", 700, "topup", "purge", "purge")
+        a.STORE.db.execute("INSERT INTO readers (label, enc) VALUES ('reader1', 'secret')")
+        a.STORE.db.execute("INSERT OR REPLACE INTO reader_state (label) VALUES ('reader1')")
+        os.makedirs(os.path.join(a.CFG.data, "backups"), exist_ok=True)
+        paths = [os.path.join(a.CFG.data, n) for n in
+                 ("readers.json", "readers.json.tmp", os.path.join("backups", "readers.json.bak"))]
+        for path in paths:
+            with open(path, "w") as f:
+                f.write("secret")
+        a.purge_readers()
+        a.purge_readers()  # تکرارش بی‌اثر است
+        self.assertFalse(any(os.path.exists(p) for p in paths))
+        for table in ("readers", "reader_state", "reader_flood"):
+            self.assertIsNone(a.STORE.one(f"SELECT 1 FROM {table}"))
+        self.assertEqual((a.STORE.balance(0, 5), a.STORE.user(0, 5)["user_id"]), (700, 5))
 
     async def test_recover_removes_orphans_only(self):
-        res = await run()
+        res = await self.run_file()
         orphan = os.path.join(a.CFG.files_dir, "partial")
         open(orphan, "wb").close()
         a.STORE.reserve(1, "2000-01-01", 5, 10)
@@ -153,80 +166,6 @@ class E2E(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(os.path.exists(orphan))
         self.assertEqual(a.STORE.remaining(1, "2000-01-01", 10), 10)
         self.assertEqual((await self.get(res))[0], 200)
-
-
-def channel(cid, left=False, noforwards=False):
-    return Channel(id=cid, title="c", photo=ChatPhotoEmpty(), date=None, broadcast=True,
-                   left=left, noforwards=noforwards)
-
-
-class Member(Reader):
-    """Reader ساختگی با فهرست گفت‌وگوها؛ _resolve واقعی روی آن اجرا می‌شود."""
-    def __init__(self, *channels, deleted=False, **kw):
-        super().__init__(**kw)
-        self.channels = channels
-        if deleted:
-            self.msg = None
-
-    async def iter_dialogs(self):
-        for ch in self.channels:
-            yield NS(entity=ch)
-
-
-class PrivateChannel(unittest.IsolatedAsyncioTestCase):
-    INFO = core.parse_link("https://t.me/c/5675326155/2")
-
-    def setUp(self):
-        reset()
-
-    async def fetch(self, readers, uid=1):
-        self.opened = []
-
-        @asynccontextmanager
-        async def reader(label):
-            self.opened.append(label)
-            yield readers[label]
-
-        return await a.process_with_readers(self.INFO, uid, list(readers), a.CFG, a.STORE, reader, rs._resolve)
-
-    def used(self):
-        return a.STORE.db.execute("SELECT TOTAL(used_bytes + reserved_bytes) FROM quota").fetchone()[0]
-
-    async def test_member_gets_file_with_two_download_limit_and_quota(self):
-        other = Member(channel(1))
-        member = Member(channel(5675326155))
-        for _ in range(2):  # هر نوبت چرخشی باید Reader عضو را پیدا کند
-            res = await self.fetch({"reader1": other, "reader2": member})
-            self.assertEqual((res["max"], res["ttl"], res["size"]), (2, a.CFG.private_ttl, len(DATA)))
-        self.assertEqual(self.used(), len(DATA))  # همان لینک زنده: سهمیه دوباره کم نمی‌شود
-
-    async def test_no_membership_left_or_deleted(self):
-        for reader in (Member(channel(1)), Member(channel(5675326155, left=True))):
-            with self.assertRaises(rs.NoAccess):
-                await self.fetch({"reader1": reader})
-        with self.assertRaisesRegex(a.UserError, "پیام پیدا نشد"):
-            await self.fetch({"reader1": Member(channel(5675326155), deleted=True)})
-        self.assertEqual(self.used(), 0)
-
-    async def test_protected_refused(self):
-        for reader in (Member(channel(5675326155, noforwards=True)),
-                       Member(channel(5675326155), noforwards=True)):
-            with self.assertRaisesRegex(a.UserError, "محافظت"):
-                await self.fetch({"reader1": reader})
-        self.assertEqual(self.used(), 0)
-
-    async def test_public_link_cannot_reach_private_channel(self):
-        class C:
-            async def get_entity(self, name):
-                return channel(9)  # بدون username
-
-        with self.assertRaises(rs.NoAccess):
-            await rs._resolve(C(), core.parse_link("https://t.me/name/1"))
-
-    async def test_other_users_never_reach_reader(self):
-        with self.assertRaises(a.UserError):
-            await self.fetch({"reader1": Member(channel(5675326155))}, uid=2)
-        self.assertEqual(self.opened, [])
 
 
 if __name__ == "__main__":

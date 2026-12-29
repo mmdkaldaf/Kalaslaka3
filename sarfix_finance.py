@@ -720,7 +720,7 @@ async def on_finance(update, ctx):
 
 # ---------------- ورودی متنی ----------------
 async def on_input(update, ctx, state):
-    """از on_link صدا زده می‌شود (پس از بررسی مسدودی و سقف درخواست). خطا = همان سؤال باز می‌ماند."""
+    """از on_text صدا زده می‌شود (پس از بررسی مسدودی و سقف درخواست). خطا = همان سؤال باز می‌ماند."""
     kind, text = state[0], update.message.text.strip()
     bot_id, uid = b.tenant(ctx), update.effective_user.id
     staff = {"pnew": "plans.manage", "pf": "plans.manage", "adj": "finance.approve", "rreason": "finance.approve"}

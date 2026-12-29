@@ -11,7 +11,8 @@ import sarfix_core as core
 import sarfix_downloads as downloads
 import sarfix_migrations as migrations
 import sarfix_platform as platform
-import reader_setup_bot as rs
+import sarfix_config as config
+import sarfix_relay as relay
 from telegram import Update
 from telegram.request import BaseRequest
 
@@ -173,16 +174,6 @@ class Tenancy(unittest.TestCase):
         with self.assertRaisesRegex(core.UserError, "سقف"):
             self.s.add_bot(100, 903, "three", "enc")
 
-    def test_grants_scope_and_revocation(self):
-        self.s.grant(55, self.b1, 1)
-        self.assertEqual((self.s.is_granted(55, self.b1), self.s.is_granted(55, self.b2),
-                          self.s.is_granted(55, 0), self.s.is_granted(56, self.b1)), (True, False, False, False))
-        lid = self.s.add_link("h", 5, "p", "f", 1, "private_source", 60, 2)
-        self.s.db.execute("UPDATE links SET chat_id = 55, bot_id = ? WHERE id = ?", (self.b1, lid))
-        self.s.ungrant(55, 1)
-        self.assertFalse(self.s.is_granted(55, self.b1))
-        self.assertEqual(self.s.claim_download("h", True)[1], "revoked")
-
     def test_broadcast_targets(self):
         for bid, uid in ((0, 1), (self.b1, 1), (self.b1, 2), (self.b2, 3)):
             self.s.seen(bid, uid)
@@ -337,7 +328,6 @@ class TenantGuards(unittest.TestCase):
         s.seen(one, 5)
         s.post(one, 5, "wallet", 10, "topup", "r", "i")
         s.block(5)
-        s.grant(7, -1, 1)
         for bad in (lambda: s.seen(99, 5), lambda: s.post(99, 5, "wallet", 1, "topup", "r", "i2"),
                     lambda: s.new_job(99, 5, "d"),
                     lambda: s.db.execute("UPDATE users SET bot_id = ? WHERE user_id = 5", (two,)),
@@ -379,10 +369,6 @@ class PanelLimits(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(a, "STORE", store):
             store.set_setting("public_ttl_hours", "2")
             self.assertEqual((await base.run())["ttl"], 7200)
-            store.set_setting("private_ttl_minutes", "5")
-            store.set_setting("private_max_downloads", "7")
-            res = await base.run(private=True)
-            self.assertEqual((res["ttl"], res["max"]), (300, 7))
             store.set_plan("free", "max_file_bytes", None)
             store.set_setting("free_daily_mb", "0")
             with self.assertRaisesRegex(a.UserError, "سهمیه"):
@@ -471,19 +457,11 @@ def callbacks(params):
 CHILD_TOKEN = "222222:" + "A" * 35
 
 
-@asynccontextmanager
-async def ok_reader(label=None):
-    class C(base.Reader):
-        async def get_me(self):
-            return None
-    yield C()
-
-
 class BotFlow(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.patches = [mock.patch("telegram._bot.HTTPXRequest", FakeTelegram),
                         mock.patch("telegram.ext._applicationbuilder.HTTPXRequest", FakeTelegram),
-                        mock.patch.object(rs, "BOT_TOKEN", "111111:" + "M" * 35)]
+                        mock.patch.object(config, "BOT_TOKEN", "111111:" + "M" * 35)]
         [p.start() for p in self.patches]
         FakeTelegram.calls = []
         store = fresh()
@@ -494,8 +472,9 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
         for entry in os.scandir(a.CFG.files_dir):  # فایلِ تست قبلی دوباره استفاده نشود
             os.remove(entry.path)
         bots._hits.clear()
+        relay._found.clear()
         self.s.set_setting("open_public", "1")
-        self.mother = bots.build(rs.BOT_TOKEN, 0)
+        self.mother = bots.build(config.BOT_TOKEN, 0)
         await self.mother.initialize()
         bots.CHILDREN[0] = self.mother
         self.n = 0
@@ -520,6 +499,32 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
             await self.settle(set(bots.RUNNING) - old)
         return "\n".join(str(p.get("text", "")) for _, _, p in FakeTelegram.calls[before:])
 
+    def use_bot(self):
+        """اتصال MTProto ربات ساختگی می‌شود؛ self.reader پیام‌ها و self.calls اتصال‌ها."""
+        self.reader, self.calls = base.Reader(), []
+
+        @asynccontextmanager
+        async def bot_reader(bot_id):
+            self.calls.append(bot_id)
+            yield self.reader
+
+        self.patches.append(mock.patch.object(bots, "bot_reader", bot_reader))
+        self.patches[-1].start()
+
+    async def forward(self, application, uid, file=1, wait=True):
+        """فایلِ فورواردشده؛ file شناسه‌ی فایل تلگرام است."""
+        self.n += 1
+        self.reader.peers[self.n], self.reader.docs[self.n] = uid, file
+        message = {"message_id": self.n, "date": int(time.time()), "chat": {"id": uid, "type": "private"},
+                   "from": {"id": uid, "is_bot": False, "first_name": "u"},
+                   "forward_origin": {"type": "hidden_user", "sender_user_name": "x", "date": 1},
+                   "document": {"file_id": "f", "file_unique_id": "u"}}
+        before, old = len(FakeTelegram.calls), set(bots.RUNNING)
+        await application.process_update(Update.de_json({"update_id": self.n, "message": message}, application.bot))
+        if wait:
+            await self.settle(set(bots.RUNNING) - old)
+        return "\n".join(str(p.get("text", "")) for _, _, p in FakeTelegram.calls[before:])
+
     async def settle(self, jobs=None):
         tasks = [v[2] for k, v in list(bots.RUNNING.items()) if jobs is None or k in jobs]
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
@@ -530,7 +535,7 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn("deleteMessage", [c[1] for c in FakeTelegram.calls])
         row = self.s.bot(1)
         self.assertNotIn(CHILD_TOKEN, row["token_enc"])
-        self.assertEqual(rs.fernet.decrypt(row["token_enc"].encode()).decode(), CHILD_TOKEN)
+        self.assertEqual(config.fernet.decrypt(row["token_enc"].encode()).decode(), CHILD_TOKEN)
         child = bots.CHILDREN[1]
         await self.say(child, 100, "/welcome سلام از ربات من")
         self.assertIn("سلام از ربات من", await self.say(child, 5, "/start"))
@@ -541,44 +546,30 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.say(self.mother, 5, "/admin"), "")  # و فقط مالک
         self.assertIn("کاربران", await self.say(self.mother, 1, "/admin"))
 
-    async def test_download_through_child_bot_and_private_channel_permission(self):
+    async def test_forwarded_file_through_child_bot_is_tenant_scoped(self):
+        self.use_bot()
         await self.say(self.mother, 100, f"/newbot {CHILD_TOKEN}")
         child = bots.CHILDREN[1]
+        self.assertIn("/d/", await self.forward(child, 5))
+        self.assertEqual(self.s.one("SELECT bot_id FROM links")["bot_id"], 1)
+        self.assertEqual(self.s.bot_stats(1)["downloads"], 1)
+        self.assertEqual(self.s.history(0, 5), [])  # تاریخچه‌ی ربات‌ها جداست
 
-        @asynccontextmanager
-        async def reader(label=None):
-            yield base.Reader()
-
-        async def resolve(c, info):
-            return base.CHANNEL
-
-        with mock.patch.object(rs, "load", lambda: {"reader1": {}}), mock.patch.object(rs, "reader", reader), \
-                mock.patch.object(rs, "_resolve", resolve):
-            out = await self.say(child, 5, "https://t.me/name/5")
-            self.assertIn("/d/", out)
-            self.assertIn("تأیید نشده", await self.say(child, 5, "https://t.me/c/777/5"))
-            self.assertIn("تأیید نشده", await self.say(child, 1, "https://t.me/c/777/5"))  # مالک در ربات فرزند
-            await self.say(self.mother, 1, "/approve https://t.me/c/777/5 1")
-            self.assertIn("حداکثر 2 بار", await self.say(child, 5, "https://t.me/c/777/5"))
-            self.assertIn("تأیید نشده", await self.say(self.mother, 5, "https://t.me/c/777/5"))  # فقط ربات ۱
-        self.assertEqual(self.s.bot_stats(1)["downloads"], 2)
-        self.assertEqual([r["status"] for r in self.s.history(0, 5)], ["failed"])  # تاریخچه‌ی ربات‌ها جداست
+    async def test_a_link_only_gets_the_forward_hint(self):
+        self.use_bot()
+        for text in ("https://t.me/name/5", "t.me/c/777/5", "https://t.me/+abcdefghijk", "سلام"):
+            self.assertIn("خود فایل را فوروارد کن", await self.say(self.mother, 5, text), text)
+        self.assertEqual((self.s.history(0, 5), self.calls), ([], []))
 
     async def test_cancel_releases_quota_and_only_by_requester(self):
-        self.s.set_setting("save_files", "1")  # لغو حین دریافت فقط در حالت ذخیره معنا دارد
+        self.use_bot()
         started = asyncio.Event()
 
-        class Slow(base.Reader):
-            async def download_media(self, msg, file, progress_callback=None):
-                started.set()
-                await asyncio.sleep(30)
+        async def slow(ent, ids):
+            started.set()
+            await asyncio.sleep(30)
 
-        @asynccontextmanager
-        async def reader(label=None):
-            yield Slow()
-
-        async def resolve(c, info):
-            return base.CHANNEL
+        self.reader.get_messages = slow
 
         async def press(uid, job):
             self.n += 1
@@ -587,19 +578,17 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
                 "from": {"id": uid, "is_bot": False, "first_name": "u"}}}
             await self.mother.process_update(Update.de_json(data, self.mother.bot))
 
-        with mock.patch.object(rs, "load", lambda: {"reader1": {}}), mock.patch.object(rs, "reader", reader), \
-                mock.patch.object(rs, "_resolve", resolve):
-            await self.say(self.mother, 5, "https://t.me/name/5", wait=False)
-            await asyncio.wait_for(started.wait(), 5)
-            self.assertIn("هم‌زمان", await self.say(self.mother, 5, "https://t.me/name/6"))
-            job = next(iter(bots.RUNNING))
-            await press(6, job)
-            self.assertIn(job, bots.RUNNING)
-            task = bots.RUNNING[job][2]
-            await press(5, job)
-            await asyncio.wait([task], timeout=5)
+        await self.forward(self.mother, 5, wait=False)
+        await asyncio.wait_for(started.wait(), 5)
+        self.assertIn("هم‌زمان", await self.forward(self.mother, 5, file=2, wait=False))
+        job = next(iter(bots.RUNNING))
+        await press(6, job)
+        self.assertIn(job, bots.RUNNING)
+        task = bots.RUNNING[job][2]
+        await press(5, job)
+        await asyncio.wait([task], timeout=5)
         self.assertEqual(self.s.history(0, 5)[0]["status"], "cancelled")
-        self.assertEqual(self.s.one("SELECT reserved_bytes + used_bytes s FROM quota")["s"], 0)
+        self.assertEqual(self.s.one("SELECT TOTAL(reserved_bytes + used_bytes) s FROM quota")["s"], 0)
 
     async def test_block_rate_limit_closed_platform_and_broadcast(self):
         self.s.set_setting("rate_per_minute", "2")
@@ -708,8 +697,7 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
         async def fail(*args, **kwargs):
             raise a.UserError("x")
 
-        with mock.patch.object(rs, "load", lambda: {"reader1": {}}), mock.patch.object(rs, "save", lambda rd: None), \
-                mock.patch.object(rs, "reader", ok_reader), mock.patch.object(a, "process_with_readers", fail), \
+        with mock.patch.object(a, "process_file", fail), \
                 self.assertNoLogs("telegram.ext.Application", "ERROR"):
             while queue:
                 data = queue.pop()
@@ -728,8 +716,8 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("دستور نادرست", text, data)
                 queue += more
                 await self.settle()
-        for prefix in ("dl:j:", "dl:link:", "dl:delok:", "dl:retry:", "adm:dj:", "adm:dr:", "adm:clean", "adm:rd",
-                       "adm:rdt:", "adm:rddok:", "adm:users:", "adm:users:all:1", "adm:u:", "adm:blk:", "adm:a:", "adm:perm:", "adm:roles:",
+        for prefix in ("dl:j:", "dl:link:", "dl:delok:", "dl:retry:", "adm:dj:", "adm:dr:", "adm:clean",
+                       "adm:users:", "adm:users:all:1", "adm:u:", "adm:blk:", "adm:a:", "adm:perm:", "adm:roles:",
                        "adm:delok:", "adm:audit:", "adm:home", "acc:notify:", "acc:me", "plans",
                        "adm:sus:", "p:sec", "p:secint", "p:secrt", "p:secerr:"):
             self.assertTrue(any(d.startswith(prefix) for d in seen), prefix)
@@ -768,10 +756,10 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
             fh.write(b"abc")
         done = self.s.new_job(0, uid, day)
         lid = self.s.add_link("seed" + path, uid, path, "s.bin", 3, "public_source", 3600, None)
-        self.s.set_job(done, chat="name", msg_id=1, private=0, link_id=lid)
+        self.s.set_job(done, chat="@upload", msg_id=1, private=0, link_id=lid)
         self.s.finish_job(done, "done", 3, "s.bin")
         failed = self.s.new_job(0, uid, day)
-        self.s.set_job(failed, chat="name", msg_id=2, private=0)
+        self.s.set_job(failed, chat="@upload", msg_id=2, private=0)
         self.s.finish_job(failed, "failed", error="x")
         return done, failed
 
@@ -1218,8 +1206,6 @@ class PanelFlow(BotFlow):
         self.s.finish_job(self.s.new_job(0, 5, "d"), "done", 10)
         sid = self.s.active_subs(0, 5)[0]["id"]
         self.assertIn("500", await self.put(1, "p:exadd", "500 سرور"))
-        await self.put(1, "p:chadd", "-1001234 1")
-        self.assertTrue(self.s.is_granted(1234, 1) or self.s.is_granted(-1001234, 1))
         await self.put(1, "p:sv:min_withdraw", "50")
         self.assertEqual(self.s.setting("min_withdraw"), "50")
         self.assertIn("پیام مدیریت", await self.put(1, "p:msg:0:5", "سلام"))
@@ -1235,13 +1221,13 @@ class PanelFlow(BotFlow):
         self.assertIn(1, bots.CHILDREN)
 
         # همه‌ی صفحه‌های قابل‌رسیدن باید پاسخ بدهند
-        changing = ("p:bany:", "p:chdely:", "p:exdely:", "p:bky", "p:cpy:", "fin:", "gr:", "adm:blk", "adm:rd",
+        changing = ("p:bany:", "p:exdely:", "p:bky", "p:cpy:", "fin:", "gr:", "adm:blk",
                     "adm:clean", "adm:del", "adm:role", "adm:perm", "w:", "pay:", "plans")
         menu = [d for row in bots.admin_home(1)[1].inline_keyboard for d in [x.callback_data for x in row]]
         seen, queue = set(), menu + [f"fin:s:{sid}"]
         while queue:
             data = queue.pop()
-            if data in seen or (data.startswith(changing) and data != f"fin:s:{sid}" and data != "adm:rd"):
+            if data in seen or (data.startswith(changing) and data != f"fin:s:{sid}"):
                 continue
             seen.add(data)
             text, more = await self.press(self.mother, 1, data)
@@ -1272,35 +1258,32 @@ class Engine(BotFlow):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.reader, self.calls, self.labels = base.Reader(), [], {"reader1": {}}
-        self.s.set_setting("save_files", "1")  # دریافت روی دیسک؛ حالت پیش‌فرض در test_relay
-
-        @asynccontextmanager
-        async def reader(label=None):
-            self.calls.append(label)
-            yield self.reader if not isinstance(self.reader, dict) else self.reader[label]
-
-        async def resolve(c, info):
-            return base.CHANNEL
-
-        a._rr["i"] = 0
-        more = [mock.patch.object(rs, "load", lambda: self.labels), mock.patch.object(rs, "reader", reader),
-                mock.patch.object(rs, "_resolve", resolve), mock.patch.object(downloads, "BACKOFF", 0)]
+        self.use_bot()
+        more = [mock.patch.object(downloads, "BACKOFF", 0)]
         [p.start() for p in more]
         self.patches += more
 
     def flaky(self, failures, error=ConnectionError("x")):
-        class Flaky(base.Reader):
-            count = 0
+        real, count = self.reader.get_messages, [0]
 
-            async def download_media(inner, msg, file, progress_callback=None):
-                Flaky.count += 1
-                if Flaky.count <= failures:
-                    raise error
-                return await super().download_media(msg, file)
+        async def get_messages(ent, ids):
+            count[0] += 1
+            if count[0] <= failures:
+                raise error
+            return await real(ent, ids)
 
-        self.reader = Flaky()
-        return Flaky
+        self.reader.get_messages = get_messages
+        return count
+
+    def slow(self):
+        started = asyncio.Event()
+
+        async def get_messages(ent, ids):
+            started.set()
+            await asyncio.sleep(30)
+
+        self.reader.get_messages = get_messages
+        return started
 
     def jobs(self):
         return self.s.q("SELECT * FROM jobs ORDER BY id")
@@ -1308,44 +1291,39 @@ class Engine(BotFlow):
     def used(self):
         return self.s.one("SELECT TOTAL(used_bytes) u, TOTAL(reserved_bytes) r FROM quota")
 
-    async def link(self, uid=5, msg=5, **kw):
-        return await self.say(self.mother, uid, f"https://t.me/name/{msg}", **kw)
+    async def link(self, uid=5, file=1, **kw):
+        return await self.forward(self.mother, uid, file, **kw)
 
     async def test_retry_then_success_charges_once(self):
-        flaky = self.flaky(2)
+        count = self.flaky(2)
         self.assertIn("/d/", await self.link())
         job = self.jobs()[0]
-        self.assertEqual((flaky.count, job["status"], job["attempts"]), (3, "done", 3))
+        self.assertEqual((count[0], job["status"], job["attempts"]), (3, "done", 3))
         self.assertEqual(tuple(self.used()), (len(base.DATA), 0))
 
     async def test_retries_exhausted_then_user_retries(self):
         self.s.set_setting("retry_count", "1")
-        flaky = self.flaky(2)
+        count = self.flaky(2)
         self.assertIn("ارتباط با تلگرام", await self.link())
         job = self.jobs()[0]
-        self.assertEqual((flaky.count, job["status"], tuple(self.used())), (2, "failed", (0, 0)))
+        self.assertEqual((count[0], job["status"], tuple(self.used())), (2, "failed", (0, 0)))
         await self.press(self.mother, 5, f"dl:retry:{job['id']}")
         await self.settle()
         self.assertEqual([j["status"] for j in self.jobs()], ["failed", "done"])
 
     async def test_refusal_is_not_retried(self):
-        self.reader = base.Reader(noforwards=True)
+        self.reader.msg.noforwards = True
         self.assertIn("محافظت", await self.link())
         self.assertEqual(len(self.calls), 1)
 
     async def test_timeout(self):
-        class Slow(base.Reader):
-            async def download_media(inner, msg, file, progress_callback=None):
-                await asyncio.sleep(30)
-
-        self.reader = Slow()
+        self.slow()
         self.s.set_setting("retry_count", "0")
-        with mock.patch.object(downloads, "MINUTE", 0.001):
+        with mock.patch.object(relay, "TIMEOUT", 0.05):
             self.assertIn("مهلت", await self.link())
         self.assertEqual((self.jobs()[0]["status"], tuple(self.used())), ("failed", (0, 0)))
-        self.assertEqual(a.INFLIGHT, {})
 
-    async def test_queue_limit_and_free_count_on_retry(self):
+    async def test_queue_limit_and_daily_count_on_retry(self):
         self.s.set_setting("max_queue_jobs", "1")
         self.s.new_job(0, 9, "d")
         self.assertIn("شلوغ", await self.link())
@@ -1353,11 +1331,12 @@ class Engine(BotFlow):
         self.s.set_plan("free", "max_downloads", 1)
         self.flaky(1)
         self.assertIn("/d/", await self.link())
+        self.assertIn("تعداد دانلود رایگان", await self.link(file=2))
 
     async def test_active_link_limit(self):
         self.s.set_setting("max_active_links", "1")
         await self.link()
-        self.assertIn("لینک‌های فعالت", await self.link(msg=6))
+        self.assertIn("لینک‌های فعالت", await self.link(file=2))
 
     async def test_subscribers_go_first(self):
         gate, order = a.Gate(lambda: 1), []
@@ -1373,20 +1352,14 @@ class Engine(BotFlow):
         self.assertEqual(order, ["sub", "free"])
 
     async def test_restart_resumes_queued_job_without_double_charge(self):
-        started = asyncio.Event()
-
-        class Slow(base.Reader):
-            async def download_media(inner, msg, file, progress_callback=None):
-                started.set()
-                await asyncio.sleep(30)
-
-        self.reader = Slow()
+        real = self.reader.get_messages
+        started = self.slow()
         await self.link(wait=False)
         await asyncio.wait_for(started.wait(), 5)
         await downloads.shutdown()
         self.assertEqual((self.jobs()[0]["status"], bots.RUNNING), ("running", {}))
         self.s.recover(a.CFG.files_dir)
-        self.reader = base.Reader()
+        self.reader.get_messages = real
         await downloads.resume()
         await self.settle()
         self.assertEqual(self.jobs()[0]["status"], "done")
@@ -1395,54 +1368,20 @@ class Engine(BotFlow):
         # قطع پس از ساخت لینک و پیش از ثبت پایان
         self.s.db.execute("UPDATE jobs SET status = 'running'")
         self.s.recover(a.CFG.files_dir)
-        before = len(self.calls)
         await downloads.resume()
         await self.settle()
-        self.assertEqual((self.jobs()[0]["status"], len(self.calls), tuple(self.used())),
-                         ("done", before, (len(base.DATA), 0)))
+        self.assertEqual((self.jobs()[0]["status"], tuple(self.used())), ("done", (len(base.DATA), 0)))
         self.assertEqual(self.s.one("SELECT COUNT(*) c FROM links")["c"], 1)
 
-    async def test_resume_gives_up_and_skips_blocked_users(self):
-        for uid, attempts in ((5, 3), (6, 0)):
+    async def test_resume_skips_blocked_users_and_old_link_jobs(self):
+        for uid, chat, attempts in ((5, "@upload", 3), (6, "@upload", 0), (7, "name", 0)):
             job = self.s.new_job(0, uid, "d")
-            self.s.set_job(job, chat="name", msg_id=1, private=0, attempts=attempts)
+            self.s.set_job(job, chat=chat, msg_id=1, private=0, attempts=attempts)
         self.s.block(6)
         await downloads.resume()
-        self.assertEqual([j["status"] for j in self.jobs()], ["failed", "interrupted"])
+        self.assertEqual([j["status"] for j in self.jobs()], ["failed", "interrupted", "interrupted"])
         self.assertEqual(self.calls, [])
-
-    async def test_reader_fallback_health_and_disable(self):
-        class Dead(base.Reader):
-            async def get_messages(inner, ent, ids):
-                raise ConnectionError("down")
-
-        self.labels = {"reader1": {}, "reader2": {}}
-        self.reader = {"reader1": base.Reader(), "reader2": Dead()}
-        self.assertIn("/d/", await self.link())
-        self.assertEqual(self.calls, ["reader2", "reader1"])
-        self.assertEqual(self.s.reader_state("reader2")["last_error"], "ConnectionError")
-        self.assertIsNotNone(self.s.reader_state("reader1")["last_ok"])
-        await self.press(self.mother, 1, "adm:rdt:reader2:1")
-        self.calls.clear()
-        await self.link()
-        await self.link()
-        self.assertEqual(set(self.calls), {"reader1"})
-        await self.press(self.mother, 1, "adm:rdt:reader1:1")
-        self.assertIn("Reader فعالی نیست", await self.link())
-
-    async def test_revoked_grant_during_download_kills_the_link(self):
-        store = self.s
-
-        class Revoking(base.Reader):
-            async def download_media(inner, msg, file, progress_callback=None):
-                store.db.execute("DELETE FROM grants")
-                return await super().download_media(msg, file)
-
-        self.reader = Revoking()
-        self.s.grant(777, -1, 1)
-        self.assertIn("تأیید نشده", await self.say(self.mother, 5, "https://t.me/c/777/5"))
-        link = self.s.one("SELECT * FROM links")
-        self.assertEqual((link["state"], os.path.exists(link["path"]), tuple(self.used())), ("failed", False, (0, 0)))
+        self.assertFalse(downloads.can_retry(self.jobs()[2]))
 
     async def test_job_buttons_are_owner_and_permission_checked(self):
         await self.link()
@@ -1450,30 +1389,28 @@ class Engine(BotFlow):
         for data in (f"dl:j:{job}", f"dl:link:{job}", f"dl:delok:{job}", f"dl:retry:{job}"):
             self.assertIn("پیدا نشد", (await self.press(self.mother, 6, data))[0], data)
         self.s.set_role(50, "support", 1)
-        for data in (f"adm:dj:{job}", "adm:dl:done:0", "adm:clean", "adm:rd", "adm:rddok:reader1"):
+        for data in (f"adm:dj:{job}", "adm:dl:done:0", "adm:clean"):
             self.assertIn("مجوز", (await self.press(self.mother, 50, data))[0], data)
         self.assertIsNotNone(self.s.live_link(1))
 
-    async def test_new_link_replaces_old_and_delete_removes_file(self):
+    async def test_new_link_replaces_old_and_delete_closes_it(self):
         out = await self.link()
-        job, path = self.jobs()[0]["id"], self.s.live_link(1)["path"]
+        job = self.jobs()[0]["id"]
         old = self.s.live_link(1)["token_hash"]
         self.assertIn("/d/", (await self.press(self.mother, 5, f"dl:link:{job}"))[0])
         self.assertIsNone(self.s.get_link(old))
         await self.press(self.mother, 5, f"dl:delok:{job}")
-        self.assertFalse(os.path.exists(path))
+        self.assertIsNone(self.s.live_link(1))
         self.assertIn("دیگر فعال نیست", (await self.press(self.mother, 5, f"dl:j:{job}"))[0])
         self.assertIn("/d/", out)
 
-    async def test_sweep_removes_orphans_but_not_inflight(self):
+    async def test_sweep_removes_files_left_by_the_old_version(self):
         await self.link()
-        keep = self.s.live_link(1)["path"]
-        orphan, busy = os.path.join(a.CFG.files_dir, "orphan"), os.path.join(a.CFG.files_dir, "busy")
-        for p in (orphan, busy + ".ext"):
-            open(p, "wb").close()
-        with mock.patch.dict(a.INFLIGHT, {busy: 10}):
-            a.sweep()
-        self.assertEqual([os.path.exists(p) for p in (keep, orphan, busy + ".ext")], [True, False, True])
+        for name in ("orphan", "abc.part"):
+            open(os.path.join(a.CFG.files_dir, name), "wb").close()
+        self.assertEqual(a.sweep(), (0, 2))
+        self.assertEqual(os.listdir(a.CFG.files_dir), [])
+        self.assertIsNotNone(self.s.live_link(1))
 
 
 def sent(method, since=0):

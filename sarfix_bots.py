@@ -11,7 +11,7 @@ from telethon.sessions import StringSession
 from telegram.ext import (ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler,
                           ContextTypes, filters)
 
-import reader_setup_bot as rs
+import sarfix_config as config
 import sarfix_core as core
 import sarfix_texts as tx
 import sarfix_app as app_core
@@ -24,7 +24,8 @@ CFG, STORE = app_core.CFG, app_core.STORE
 UserError = core.UserError
 TOKEN_RE = re.compile(r"\d{6,}:[A-Za-z0-9_-]{30,}")
 LINK_RE = re.compile(r"/d/[A-Za-z0-9_.-]{20,}")
-LONG_SECRET_RE = re.compile(r"[A-Za-z0-9_+=-]{120,}")  # سشن Reader و متن‌های رمزشده
+LONG_SECRET_RE = re.compile(r"[A-Za-z0-9_+=-]{120,}")  # سشن‌ها و متن‌های رمزشده
+ANY_LINK_RE = re.compile(r"https?://|t\.me/|www\.", re.I)
 BACKUP_DIR = os.path.join(CFG.data, "backups")
 
 CHILDREN = {}   # bot_id -> Application
@@ -53,7 +54,7 @@ class Redact(logging.Formatter):
 
     def format(self, record):
         text = super().format(record)
-        for secret in (rs.API_HASH, rs.KEY):
+        for secret in (config.API_HASH, config.KEY):
             if secret and len(secret) >= 8:
                 text = text.replace(secret, "<secret>")
         text = TOKEN_RE.sub("<token>", text)
@@ -69,8 +70,8 @@ def error_category(e):
         return "network"
     if isinstance(e, TelegramError):
         return "telegram"
-    if isinstance(e, (rs.NoAccess, RPCError)):
-        return "reader"
+    if isinstance(e, RPCError):
+        return "telegram"
     if isinstance(e, sqlite3.Error):
         return "database"
     if isinstance(e, OSError):
@@ -144,11 +145,11 @@ def rate_ok(key, now=None):
 
 
 def can(uid, permission):
-    return uid == rs.OWNER_ID or permission in STORE.permissions(uid)
+    return uid == config.OWNER_ID or permission in STORE.permissions(uid)
 
 
 def is_staff(uid):
-    return uid == rs.OWNER_ID or bool(STORE.admin_row(uid))
+    return uid == config.OWNER_ID or bool(STORE.admin_row(uid))
 
 
 def strike(bot_id, uid, now=None):
@@ -180,9 +181,9 @@ def admit(bot_id, uid):
     staff = bot_id == 0 and is_staff(uid)  # مدیران در ربات مادر حتی وقتی برای عموم بسته است
     if not staff and not is_open(uid):
         return "ربات هنوز برای عموم باز نیست."
-    if not staff and uid != rs.OWNER_ID and not rate_ok((bot_id, uid)):
+    if not staff and uid != config.OWNER_ID and not rate_ok((bot_id, uid)):
         return strike(bot_id, uid)
-    if not staff and uid != rs.OWNER_ID and STORE.setting("maintenance") == "1":
+    if not staff and uid != config.OWNER_ID and STORE.setting("maintenance") == "1":
         return STORE.setting("maintenance_message")
     return None
 
@@ -201,7 +202,7 @@ def handler(fn):
         ref = re.match(r"/start(?:@\w+)? ref(\d+)$", text or "")
         STORE.seen(tenant(ctx), uid, int(ref.group(1)) if ref else None)
         STORE.touch(tenant(ctx), uid, update.effective_user.first_name, update.effective_user.username)
-        if fn.__name__ not in ("on_link", "on_media"):  # هر دستور یا دکمه‌ای انتظارِ ورودی متنی قبلی را لغو می‌کند
+        if fn.__name__ not in ("on_text", "on_media"):  # هر دستور یا دکمه‌ای انتظارِ ورودی متنی قبلی را لغو می‌کند
             ctx.user_data.pop("ask", None)
         ask = ctx.user_data.get("ask")
         try:
@@ -249,12 +250,12 @@ def need(permission=None):
 
 
 def not_own_money(actor, user_id):
-    if actor != rs.OWNER_ID and actor == user_id:
+    if actor != config.OWNER_ID and actor == user_id:
         raise UserError("درخواست مالی خودت را مدیر دیگری باید بررسی کند.")
 
 
 def staff_with(permission):
-    ids = [rs.OWNER_ID] + [r["user_id"] for r in STORE.q("SELECT user_id FROM admins")]
+    ids = [config.OWNER_ID] + [r["user_id"] for r in STORE.q("SELECT user_id FROM admins")]
     return [uid for uid in dict.fromkeys(ids) if can(uid, permission)]
 
 
@@ -309,14 +310,14 @@ async def notify(bot_id, user_id, text, **kwargs):
 
 @asynccontextmanager
 async def bot_reader(bot_id):
-    """خود ربات از راه MTProto، برای دریافت فایل‌های ارسالی کاربر (Bot API بالای 20MB را نمی‌دهد)."""
+    """خود ربات از راه MTProto (با توکن خودش)، برای خواندن فایل‌های ارسالی؛ Bot API بالای 20MB را نمی‌دهد."""
     application = CHILDREN.get(bot_id)
     if not application:
         raise UserError("ربات خاموش است.")
     async with _mtproto_lock:
         client = _mtproto.get(bot_id)
         if not client:
-            client = _mtproto[bot_id] = TelegramClient(StringSession(), rs.API_ID, rs.API_HASH, receive_updates=False)
+            client = _mtproto[bot_id] = TelegramClient(StringSession(), config.API_ID, config.API_HASH, receive_updates=False)
         if not client.is_connected():
             await client.start(bot_token=application.bot.token)
     yield client
@@ -412,41 +413,35 @@ async def submit_withdrawal(update, bot_id, uid, amount, destination):
 
 
 @handler
-async def on_link(update, ctx):
-    import sarfix_downloads as downloads
+async def on_text(update, ctx):
+    """متنی که دستور و دکمه‌ی منو نیست: پاسخ سؤالی که باز است، وگرنه راهنمای فرستادن فایل."""
     msg = update.message
-    info = core.parse_link(msg.text)
+    link = bool(ANY_LINK_RE.search(msg.text))
     ask = ctx.user_data.pop("ask", None)
-    # متن تیکت و پیام همگانی ممکن است لینک داشته باشد؛ دانلود حساب نمی‌شود
+    # متن تیکت و پیام همگانی ممکن است لینک داشته باشد
     if ask and ask[0].startswith(("t_", "bc_")):
         import sarfix_broadcast as broadcast
         import sarfix_support as support
         return await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
-    if ask and ask[0] == "search" and not info:
-        import sarfix_search as search
-        return await search.on_input(update, ctx, ask)
-    if ask and ask[0] == "search":  # لینک وسط جستجو همان دانلود است
-        ask = None
     if ask and ask[0].startswith("bot_"):  # توکن، اسم، خوش‌آمد و قیمت ربات
         import sarfix_mybots as mine
         return await mine.on_input(update, ctx, ask)
     if ask and ask[0].startswith("e_"):  # متن تازه ممکن است لینک داشته باشد
         import sarfix_editor as editor
         return await editor.on_input(update, ctx, ask)
-    if ask and (not info or ask[0] == "p_ch"):  # ورودی «افزودن کانال» خودش لینک است
-        if ask[0].startswith("p_"):
-            import sarfix_panel as panel
-            return await panel.on_input(update, ctx, ask)
-        if ask[0].startswith("g_"):
-            import sarfix_growth as growth
-            return await growth.on_input(update, ctx, ask)
-        import sarfix_finance as finance
-        return await finance.on_input(update, ctx, ask)
-    if not info:
-        if core.parse_invite(msg.text):
-            raise UserError("لینک دعوت پشتیبانی نمی‌شود؛ لینک یک پیام (مثل t.me/name/123) بفرست.")
-        return await msg.reply_text(tx.t("dl.not_link"))
-    await downloads.enqueue(ctx.bot, tenant(ctx), update.effective_user.id, info)
+    if ask and ask[0].startswith(("p_", "g_")):
+        import sarfix_growth as growth
+        import sarfix_panel as panel
+        return await (panel if ask[0].startswith("p_") else growth).on_input(update, ctx, ask)
+    if ask and ask[0] == "search" and not link:
+        import sarfix_search as search
+        return await search.on_input(update, ctx, ask)
+    if ask and ask[0] != "search":
+        if ask[0] == "rreason" or "t.me/" not in msg.text.lower():
+            import sarfix_finance as finance
+            return await finance.on_input(update, ctx, ask)
+        ctx.user_data["ask"] = ask  # لینک تلگرام پاسخِ این سؤال نیست؛ سؤال باز می‌ماند
+    await msg.reply_text(tx.t("dl.not_link"))
 
 
 @handler
@@ -456,14 +451,14 @@ async def on_media(update, ctx):
     import sarfix_downloads as downloads
     import sarfix_support as support
     ask = ctx.user_data.get("ask")
-    if ask and ask[0] == "p_restore" and tenant(ctx) == 0 and update.effective_user.id == rs.OWNER_ID:
+    if ask and ask[0] == "p_restore" and tenant(ctx) == 0 and update.effective_user.id == config.OWNER_ID:
         import sarfix_backup
         return await sarfix_backup.on_file(update, ctx)
     if ask and ask[0].startswith(("t_", "bc_")):
         ctx.user_data.pop("ask")
         return await (support if ask[0].startswith("t_") else broadcast).on_input(update, ctx, ask)
     if update.message.has_protected_content:
-        raise UserError(app_core.REASON_TEXT["protected"])
+        raise UserError(app_core.PROTECTED)
     import sarfix_finance as finance
     if update.message.media_group_id and update.message.media_group_id == ctx.user_data.get("receipt_group"):
         return  # بقیه‌ی عکس‌های همان آلبومِ رسید
@@ -472,8 +467,7 @@ async def on_media(update, ctx):
         return await finance.receive_receipt(update, ctx, topup_id)
     if ask and ask[0] == "receipt":  # فاکتورش دیگر باز نیست
         ctx.user_data.pop("ask", None)
-    await downloads.enqueue(ctx.bot, tenant(ctx), update.effective_user.id,
-                            downloads.upload_info(update.message.message_id))
+    await downloads.enqueue(ctx.bot, tenant(ctx), update.effective_user.id, update.message.message_id)
 
 
 @handler
@@ -554,7 +548,6 @@ ADMIN_HELP = (
     ("finance.refund", "/refund شماره‌ی‌خرید"),
     ("finance.view", "/pending"),
     ("finance.approve", "/ok_wd N · /no_wd N (واریزها: دکمه‌ی زیر هر رسید)"),
-    ("channels.manage", "/approve لینک‌یاشناسه‌ی‌کانال [شماره‌ربات] · /unapprove شناسه · /grants"),
     ("bots.view", "/allbots"),
     ("bots.manage", "/ban N · /unban N"),
     ("users.view", "/finduser شناسه‌یا@نام"),
@@ -664,36 +657,6 @@ def decision(approve):
     return fn
 
 
-def chat_id_of(text):
-    info = core.parse_link(text)
-    if info and info["private"]:
-        return info["chat"]
-    return int(re.sub(r"^-100", "", text))
-
-
-@need("channels.manage")
-async def approve_cmd(update, ctx):
-    chat = chat_id_of(ctx.args[0])
-    bot_id = int(ctx.args[1]) if len(ctx.args) > 1 else -1
-    STORE.grant(chat, bot_id, update.effective_user.id)
-    await update.message.reply_text(
-        f"✅ کانال {chat} برای {'همه‌ی ربات‌ها' if bot_id == -1 else f'ربات {bot_id}'} تأیید شد.\n"
-        "فقط کانالی را تأیید کن که صاحب یا مدیرش اجازه‌ی استفاده‌ی مشترک داده است.")
-
-
-@need("channels.manage")
-async def unapprove_cmd(update, ctx):
-    STORE.ungrant(chat_id_of(ctx.args[0]), update.effective_user.id, keep_user=rs.OWNER_ID)
-    await update.message.reply_text("✅ مجوز برداشته و لینک‌های دیگران باطل شد.")
-
-
-@need("channels.manage")
-async def grants_cmd(update, ctx):
-    await update.message.reply_text("\n".join(
-        f"{g['chat_id']} (ربات {'همه' if g['bot_id'] == -1 else g['bot_id']})"
-        for g in STORE.q("SELECT * FROM grants")) or "کانال تأییدشده‌ای نیست.")
-
-
 @need("bots.view")
 async def allbots(update, ctx):
     await update.message.reply_text("\n".join(
@@ -719,7 +682,7 @@ def ban(value):
 
 def set_block(actor, user_id, value, until=None):
     """مالک مسدود نمی‌شود؛ مدیر دیگر را فقط مالک مسدود یا آزاد می‌کند. until = تعلیق موقت."""
-    if user_id == rs.OWNER_ID or (actor != rs.OWNER_ID and STORE.admin_row(user_id)):
+    if user_id == config.OWNER_ID or (actor != config.OWNER_ID and STORE.admin_row(user_id)):
         raise UserError("این حساب را نمی‌توانی مسدود یا آزاد کنی.")
     STORE.block(user_id, blocked=value, until=until)
     STORE.audit(actor, "suspend" if until else "block", f"{user_id}={until or value}")
@@ -738,7 +701,7 @@ async def set_cmd(update, ctx):
     parts = update.message.text.split(None, 2)
     uid = update.effective_user.id
     import sarfix_settings as conf
-    if parts[1] in conf.OWNER_ONLY and uid != rs.OWNER_ID:  # مقصد پول کاربران
+    if parts[1] in conf.OWNER_ONLY and uid != config.OWNER_ID:  # مقصد پول کاربران
         raise UserError("این تنظیم را فقط مالک تغییر می‌دهد.")
     STORE.set_setting(parts[1], parts[2] if len(parts) > 2 else "", uid)
     STORE.audit(uid, "set", parts[1])
@@ -782,14 +745,14 @@ async def backup_cmd(update, ctx):
     path = backup()
     STORE.audit(update.effective_user.id, "backup", os.path.basename(path))
     await update.message.reply_text(f"✅ {os.path.basename(path)}")
-    if update.effective_user.id == rs.OWNER_ID:
+    if update.effective_user.id == config.OWNER_ID:
         import sarfix_backup
         await sarfix_backup.send(path)
 
 
 # ---------------- کارهای پس‌زمینه ----------------
 def backup():
-    return STORE.backup(BACKUP_DIR, extra_files=(rs.FILE,))
+    return STORE.backup(BACKUP_DIR)
 
 
 def latest_backup():
@@ -811,7 +774,7 @@ async def backup_once():
     except Exception as e:
         log.exception("backup failed")
         code = record_error(e, "پشتیبان‌گیری خودکار")
-        await notify(0, rs.OWNER_ID, f"⚠️ پشتیبان‌گیری خودکار ناموفق بود. کد پیگیری: {code}")
+        await notify(0, config.OWNER_ID, f"⚠️ پشتیبان‌گیری خودکار ناموفق بود. کد پیگیری: {code}")
 
 
 async def backup_loop():
@@ -852,9 +815,6 @@ def add_handlers(application, bot_id):
     import sarfix_search as search
     application.bot_data["tenant"] = bot_id
     priv = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
-    if bot_id == 0:
-        rs.register(application)  # ورود Reader فقط در ربات مادر؛ کد و رمز هرگز به ربات فرزند داده نمی‌شود
-
     commands = {
         "start": start, "help": help_cmd, "tutorial": tutorial.tutorial_cmd, "quota": quota_cmd, "plans": plans_cmd, "buy": buy_cmd,
         "wallet": finance.wallet_cmd, "topup": topup_cmd, "invite": growth.invite_cmd, "agency": growth.agency_cmd,
@@ -867,8 +827,8 @@ def add_handlers(application, bot_id):
         commands.update({
             "newbot": newbot, "bots": mine.mybots, "admin": admin_cmd, "plans_admin": plans_admin, "addplan": addplan,
             "setplan": setplan, "discount": discount_cmd, "refund": refund_cmd, "pending": pending_cmd,
-            "ok_wd": decision(True), "no_wd": decision(False), "approve": approve_cmd,
-            "unapprove": unapprove_cmd, "grants": grants_cmd, "allbots": allbots, "ban": ban(1), "unban": ban(0),
+            "ok_wd": decision(True), "no_wd": decision(False),
+            "allbots": allbots, "ban": ban(1), "unban": ban(0),
             "block": block(True), "unblock": block(False), "set": set_cmd,
             "settings": settings_cmd, "setlog": setlog_cmd, "broadcast": broadcast_cmd, "backup": backup_cmd,
             "finduser": users.finduser_cmd, "note": users.note_cmd, "addadmin": users.addadmin_cmd})
@@ -890,7 +850,7 @@ def add_handlers(application, bot_id):
         application.add_handler(MessageHandler(MenuButton(name) & priv, fn))
     application.add_handler(MessageHandler(users.PhoneNav() & priv, users.on_phone_nav))
     application.add_handler(MessageHandler(filters.CONTACT & priv, users.on_contact))
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & priv, on_link))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & priv, on_text))
     media = (filters.PHOTO | filters.VIDEO | filters.Document.ALL | filters.AUDIO | filters.VOICE |
              filters.ANIMATION | filters.VIDEO_NOTE)
     application.add_handler(MessageHandler(media & priv, on_media))
@@ -909,7 +869,7 @@ async def start_child(bot_id):
         if not row or not row["active"] or row["banned"] or bot_id in CHILDREN:
             return bot_id in CHILDREN
         try:
-            child = build(rs.fernet.decrypt(row["token_enc"].encode()).decode(), bot_id)
+            child = build(config.fernet.decrypt(row["token_enc"].encode()).decode(), bot_id)
             await child.initialize()
             await child.start()
             await child.updater.start_polling()
@@ -947,7 +907,8 @@ async def post_init(application):
     deploy.STATE["mother"] = application
     STORE.recover(CFG.files_dir)
     STORE.recover_deliveries()
-    try:  # بدون ذخیره روی دیسک، فایل‌های مانده از قبل همین ابتدا پاک می‌شوند (دیتابیس و Sessionها نه)
+    app_core.purge_readers()
+    try:  # فایل‌های مانده از نسخه‌ی قبل همین ابتدا پاک می‌شوند (دیتابیس نه)
         log.info("startup cleanup: %s expired links, %s files removed", *app_core.sweep())
     except Exception:
         log.exception("startup cleanup failed")
@@ -990,7 +951,7 @@ def run():
     for h in logging.getLogger().handlers:
         h.setFormatter(Redact(logging.BASIC_FORMAT))
     from sarfix_colors import Painter
-    mother = (ApplicationBuilder().token(rs.BOT_TOKEN).concurrent_updates(True).rate_limiter(Painter())
+    mother = (ApplicationBuilder().token(config.BOT_TOKEN).concurrent_updates(True).rate_limiter(Painter())
               .post_init(post_init).post_stop(post_stop).post_shutdown(post_shutdown).build())
     add_handlers(mother, 0)
     mother.run_polling()

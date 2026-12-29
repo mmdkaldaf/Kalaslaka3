@@ -14,7 +14,7 @@ import sarfix_deploy as deploy
 import sarfix_migrations as migrations
 import sarfix_panel as panel
 import smoke_test
-import reader_setup_bot as rs
+import sarfix_config as config
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GOOD = {"BOT_TOKEN": "1:x", "OWNER_ID": "1", "API_ID": "2", "API_HASH": "h",
@@ -99,7 +99,7 @@ class Page(ts.Flow):
         self.assertEqual((await web_client.get("/")).status, 200)
 
     async def test_owner_sees_deploy_page_and_every_button_answers(self):
-        owner = rs.OWNER_ID
+        owner = config.OWNER_ID
         page = panel.deploy_view()
         self.assertIn(f"{len(migrations.MIGRATIONS)} از {len(migrations.MIGRATIONS)}", page[0])
         data = [button.callback_data for row in page[1] for button in row]

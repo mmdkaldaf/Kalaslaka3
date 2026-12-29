@@ -7,13 +7,13 @@ from urllib.parse import urlsplit
 log = logging.getLogger("sarfix.deploy")
 REQUIRED = ("BOT_TOKEN", "OWNER_ID", "API_ID", "API_HASH")
 NUMBERS = {"OWNER_ID": int, "API_ID": int, "PORT": int, "FREE_DAILY_BYTES": int, "MAX_FILE_BYTES": int,
-           "PUBLIC_TTL_HOURS": float, "PRIVATE_TTL_MINUTES": float, "PRIVATE_MAX_DOWNLOADS": int,
+           "PUBLIC_TTL_HOURS": float,
            "QUOTA_RESET_HOUR": int, "TZ_OFFSET_MIN": int, "MAX_CONCURRENT": int}
 STATE = {"mother": None, "supervisor": None}
 
 
 def data_dir():
-    return "/data" if os.path.isdir("/data") else "."  # همان قاعده‌ی reader_setup_bot.DATA
+    return "/data" if os.path.isdir("/data") else "."  # همان قاعده‌ی sarfix_config.DATA
 
 
 def check_env(env):
@@ -29,7 +29,7 @@ def check_env(env):
     warnings = []
     key = (env.get("TOKEN_ENCRYPTION_KEY") or env.get("TOKENENCRYPTIONKEY") or "").strip()
     if not key:
-        warnings.append("TOKEN_ENCRYPTION_KEY تعریف نشده؛ Reader و ربات فرزند کار نمی‌کنند.")
+        warnings.append("TOKEN_ENCRYPTION_KEY تعریف نشده؛ ربات فرزند و پشتیبان رمزشده کار نمی‌کنند.")
     else:
         from cryptography.fernet import Fernet
         try:

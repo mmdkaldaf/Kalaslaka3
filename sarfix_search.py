@@ -159,7 +159,7 @@ def entries(bot_id, uid):
         if b.can(uid, "settings.manage"):
             for _, keys in b.conf.GROUPS:
                 for key in keys:
-                    if key in b.conf.OWNER_ONLY and uid != b.rs.OWNER_ID:
+                    if key in b.conf.OWNER_ONLY and uid != b.config.OWNER_ID:
                         continue
                     title = b.conf.title_of(key)
                     found.append((f"⚙️ {title}", f"p:st:{key}", (title,)))

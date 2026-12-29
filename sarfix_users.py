@@ -71,7 +71,7 @@ async def show(update, text, buttons):
 
 # ---------------- حساب من ----------------
 def user_group(bot_id, uid):
-    if uid == b.rs.OWNER_ID and bot_id == 0:
+    if uid == b.config.OWNER_ID and bot_id == 0:
         return "مالک"
     staff = b.STORE.admin_row(uid) if bot_id == 0 else None
     if staff:
@@ -228,7 +228,7 @@ def profile_view(actor, bot_id, uid):
     if u["referrer_id"]:
         extra.append(Btn("👤 معرف", callback_data=f"adm:u:{bot_id}:{u['referrer_id']}"))
     buttons += [extra[i:i + 2] for i in range(0, len(extra), 2)]
-    if b.can(actor, "users.block") and uid != b.rs.OWNER_ID:
+    if b.can(actor, "users.block") and uid != b.config.OWNER_ID:
         buttons.append([Btn("رفع تعلیق" if until else "رفع مسدودی" if blocked else "مسدود کردن در همه‌ی ربات‌ها",
                             callback_data=f"adm:blk:{bot_id}:{uid}:{int(not blocked)}")])
         if not blocked:
@@ -282,10 +282,10 @@ def member_view(uid):
 
 @b.need()
 async def addadmin_cmd(update, ctx):
-    if update.effective_user.id != b.rs.OWNER_ID:
+    if update.effective_user.id != b.config.OWNER_ID:
         return await update.message.reply_text("❌ فقط مالک.")
     uid = int(ctx.args[0])
-    if uid <= 0 or uid == b.rs.OWNER_ID:
+    if uid <= 0 or uid == b.config.OWNER_ID:
         raise core.UserError("شناسه‌ی عددی یک کاربر دیگر را بده.")
     await show(update, f"نقش مدیر {uid} را انتخاب کن:", role_buttons(uid))
 
@@ -361,7 +361,7 @@ def audit_view(page):
 SUSPEND = {1: "۱ روزه", 7: "۷ روزه"}
 NEEDS = {"users": "users.view", "u": "users.view", "blk": "users.block", "sus": "users.block", "audit": "audit.view",
          **{a: "downloads.manage" for a in ("dl", "dj", "dc", "dr", "rv", "rvy", "disk", "clean")}}
-OWNER_ONLY = {"staff", "a", "role", "roles", "perm", "del", "delok", "rd", "rdc", "rdt", "rdd", "rddok"}
+OWNER_ONLY = {"staff", "a", "role", "roles", "perm", "del", "delok"}
 
 
 @b.need()
@@ -369,7 +369,7 @@ async def on_admin(update, ctx):
     q = update.callback_query
     _, action, *args = q.data.split(":")
     actor = update.effective_user.id
-    allowed = (actor == b.rs.OWNER_ID if action in OWNER_ONLY
+    allowed = (actor == b.config.OWNER_ID if action in OWNER_ONLY
                else action == "home" or (action in NEEDS and b.can(actor, NEEDS[action])))
     if not allowed:
         return await q.answer("مجوز این کار را نداری.", show_alert=True)
@@ -401,7 +401,7 @@ async def on_admin(update, ctx):
         view = (f"نقش تازه‌ی مدیر {int(args[0])} (مجوزها به پیش‌فرض نقش برمی‌گردند):", role_buttons(int(args[0])))
     elif action == "role":
         uid = int(args[0])
-        if uid == b.rs.OWNER_ID:
+        if uid == b.config.OWNER_ID:
             raise core.UserError("نقش مالک تغییر نمی‌کند.")
         b.STORE.set_role(uid, args[1], actor)
         view = member_view(uid)

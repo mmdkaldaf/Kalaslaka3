@@ -7,28 +7,12 @@ GB = 1024 ** 3
 
 
 class T(unittest.TestCase):
-    def test_parse(self):
-        self.assertEqual(c.parse_link("https://t.me/mychannel/123"), {"private": False, "chat": "mychannel", "msg_id": 123})
-        self.assertEqual(c.parse_link("t.me/c/5675326155/2")["chat"], 5675326155)
-        self.assertEqual(c.parse_link("https://t.me/c/123/6/45?single")["msg_id"], 45)
-        self.assertIsNone(c.parse_link("hello"))
-        self.assertEqual(c.parse_invite("https://t.me/+AbC_d-9"), "AbC_d-9")
-
     def test_token(self):
         tok, h = c.make_token(SECRET)
         self.assertEqual(c.token_hash_if_valid(tok, SECRET), h)
         self.assertIsNone(c.token_hash_if_valid(tok[:-1] + ("0" if tok[-1] != "0" else "1"), SECRET))
         self.assertIsNone(c.token_hash_if_valid(tok, b"x" * 32))
         self.assertIsNone(c.token_hash_if_valid("abc", SECRET))
-
-    def test_policy(self):
-        d = lambda **k: c.decide_access(**{**dict(is_private=False, protected=False, requester_id=5, owner_id=1, granted=False), **k})
-        self.assertEqual(d(), (True, "public"))
-        self.assertEqual(d(protected=True), (False, "protected"))
-        self.assertEqual(d(is_private=True), (False, "private_not_authorized"))
-        self.assertEqual(d(is_private=True, requester_id=1), (True, "owner"))
-        self.assertEqual(d(is_private=True, granted=True), (True, "grant"))
-        self.assertEqual(d(is_private=True, requester_id=1, protected=True), (False, "protected"))
 
     def test_quota_day(self):
         t = time.mktime((2026, 12, 25, 12, 0, 0, 0, 0, 0)) - time.timezone  # 12:00 UTC

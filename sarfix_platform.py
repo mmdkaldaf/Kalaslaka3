@@ -256,7 +256,7 @@ class Platform(core.Store):
         self.db.execute("DELETE FROM errors WHERE id <= ?", (eid - MAX_ERRORS,))
         return f"E{eid}"
 
-    def integrity_problems(self, files=True):
+    def integrity_problems(self):
         """فهرست ناسازگاری‌ها؛ خالی یعنی سالم. فقط می‌خواند."""
         check = self.db.execute("PRAGMA quick_check").fetchone()[0]
         if check != "ok":
@@ -285,11 +285,6 @@ class Platform(core.Store):
             ids = [str(r[0]) for r in self.db.execute(sql)]
             if ids:
                 problems.append(f"{title}: {len(ids)} مورد ({'، '.join(ids[:5])})")
-        missing = [] if not files else [str(r["id"]) for r in self.db.execute(
-            "SELECT id, path FROM links WHERE deleted = 0 AND revoked = 0 AND expires_at > ?", (int(time.time()),))
-            if not os.path.exists(r["path"])]
-        if missing:
-            problems.append(f"لینک فعال بدون فایل: {len(missing)} مورد ({'، '.join(missing[:5])})")
         return problems
 
     # ---------- ربات‌های فرزند ----------
@@ -351,21 +346,6 @@ class Platform(core.Store):
             "sales": self.one("SELECT COALESCE(SUM(price),0) s FROM purchases WHERE bot_id = ? AND status = 'paid'",
                               bot_id)["s"],
         }
-
-    # ---------- کانال‌های تأییدشده ----------
-    def grant(self, chat_id, bot_id, approved_by):
-        self.db.execute("INSERT OR REPLACE INTO grants VALUES (?,?,?,?)",
-                        (chat_id, bot_id, approved_by, int(time.time())))
-        self.audit(approved_by, "grant", f"{chat_id} bot={bot_id}")
-
-    def ungrant(self, chat_id, actor, keep_user=None):
-        """مجوز را برمی‌دارد و لینک‌های صادرشده از آن کانال را (جز لینک‌های keep_user، پیش‌فرض: خود actor) باطل می‌کند."""
-        self.db.execute("DELETE FROM grants WHERE chat_id = ?", (chat_id,))
-        self.db.execute("UPDATE links SET revoked = 1 WHERE chat_id = ? AND user_id != ?", (chat_id, keep_user or actor))
-        self.audit(actor, "ungrant", chat_id)
-
-    def is_granted(self, chat_id, bot_id):
-        return bool(self.one("SELECT 1 FROM grants WHERE chat_id = ? AND bot_id IN (?, ?)", chat_id, bot_id, ALL_BOTS))
 
     # ---------- پلن‌ها ----------
     def plan(self, code_or_id):
@@ -1002,33 +982,12 @@ class Platform(core.Store):
         """توکن تازه برای همان فایل؛ آدرس قبلی از کار می‌افتد و شمارنده‌ی دریافت‌ها حفظ می‌شود."""
         self.db.execute("UPDATE links SET token_hash = ?, gen = ? WHERE id = ?", (token_hash, gen, link_id))
 
-    # ---------- وضعیت Readerها (نشست‌ها در readers.json می‌مانند) ----------
-    def reader_state(self, label):
-        return self.one("SELECT * FROM reader_state WHERE label = ?", label)
-
-    def _reader_set(self, label, **fields):
-        self.db.execute("INSERT OR IGNORE INTO reader_state (label) VALUES (?)", (label,))
-        sets = ", ".join(f"{k} = ?" for k in fields)
-        self.db.execute(f"UPDATE reader_state SET {sets} WHERE label = ?", (*fields.values(), label))
-
-    def reader_used(self, label):
-        self._reader_set(label, last_used=int(time.time()))
-
-    def reader_ok(self, label):
-        self._reader_set(label, last_ok=int(time.time()))
-
-    def reader_failed(self, label, error):
-        self._reader_set(label, last_error=error[:100], error_at=int(time.time()))
-
-    def reader_disabled(self, label):
-        row = self.reader_state(label)
-        return bool(row and row["disabled"])
-
-    def set_reader_disabled(self, label, disabled):
-        self._reader_set(label, disabled=int(disabled))
-
-    def forget_reader(self, label):
-        self.db.execute("DELETE FROM reader_state WHERE label = ?", (label,))
+    # ---------- پاکسازی حساب Reader (قابلیت حذف‌شده) ----------
+    def purge_readers(self):
+        """Sessionهای ذخیره‌شده‌ی Reader پاک می‌شوند؛ جدول‌ها می‌مانند و به داده‌ی دیگری دست زده نمی‌شود."""
+        self.db.execute("PRAGMA secure_delete = ON")
+        return sum(self.db.execute(f"DELETE FROM {table}").rowcount
+                   for table in ("readers", "reader_flood", "reader_state"))
 
     def history(self, bot_id, user_id, limit=10):
         return self.q("SELECT * FROM jobs WHERE bot_id = ? AND user_id = ? ORDER BY id DESC LIMIT ?",

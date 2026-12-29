@@ -25,17 +25,12 @@ STAFF = (
     ("finance.view", "pending", "درخواست‌های مالی در انتظار"),
     ("finance.approve", "ok_wd", "تأیید برداشت"), ("finance.approve", "no_wd", "رد برداشت"),
     ("finance.refund", "refund", "بازپرداخت خرید"),
-    ("channels.manage", "approve", "تأیید کانال خصوصی"), ("channels.manage", "unapprove", "برداشتن مجوز کانال"),
-    ("channels.manage", "grants", "کانال‌های تأییدشده"),
     ("bots.view", "allbots", "همه‌ی ربات‌ها"), ("bots.manage", "ban", "مسدودکردن ربات"),
     ("bots.manage", "unban", "آزادکردن ربات"),
     ("settings.manage", "set", "تغییر یک تنظیم"), ("settings.manage", "settings", "دیدن تنظیمات"),
     ("settings.manage", "setlog", "تاریخچه‌ی تنظیمات"), ("broadcast.send", "broadcast", "پیام همگانی"),
     ("system.backup", "backup", "پشتیبان‌گیری"))
-OWNER = (("addadmin", "افزودن مدیر"), ("addreader", "افزودن Reader"), ("readers", "وضعیت Readerها"),
-         ("join", "عضویت Reader با لینک دعوت"), ("readtest", "آزمایش خواندن یک پیام"),
-         ("admins", "مدیرهای یک کانال"), ("findcode", "بررسی مالکیت کانال با کد"), ("genkey", "ساخت کلید رمزنگاری"),
-         ("cancel", "انصراف از افزودن Reader"))
+OWNER = (("addadmin", "افزودن مدیر"),)
 
 
 def commands_for(bot_id, uid):
@@ -46,7 +41,7 @@ def commands_for(bot_id, uid):
     items += MOTHER_USER
     if b.is_staff(uid):
         items += [(name, text) for need, name, text in STAFF if need is None or b.can(uid, need)]
-    if uid == b.rs.OWNER_ID:
+    if uid == b.config.OWNER_ID:
         items += OWNER
     return items
 
@@ -75,7 +70,7 @@ def privileged(bot_id):
     if bot_id:
         return [b.STORE.bot(bot_id)["owner_id"]]
     rows = b.STORE.q("SELECT user_id AS id FROM admins UNION SELECT owner_id FROM bots")
-    return list(dict.fromkeys([b.rs.OWNER_ID] + [r["id"] for r in rows]))
+    return list(dict.fromkeys([b.config.OWNER_ID] + [r["id"] for r in rows]))
 
 
 async def sync(application, bot_id):
