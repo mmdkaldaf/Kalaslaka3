@@ -75,7 +75,7 @@ def ledger_lines(rows):
 
 async def ask(update, ctx, state, text, cancel, extra=()):
     ctx.user_data["ask"] = state
-    title = "✖️ انصراف" if cancel.startswith(("fin:", "p:", "adm:", "gr:", "ta:", "bc:")) else tx.t("btn.cancel_input")
+    title = "✖️ انصراف" if cancel.startswith(("fin:", "p:", "adm:", "gr:", "ta:", "bc:", "jn:")) else tx.t("btn.cancel_input")
     await show(update, text, [*extra, back(cancel, title)])
 
 
@@ -162,7 +162,7 @@ async def start_topup(update, ctx, amount=None):
 
 
 def invoice_view(r):
-    deadline = time.strftime("%H:%M", time.gmtime(r["expires_at"] + b.CFG.tz_min * 60))
+    deadline = core.jalali_time(r["expires_at"]).split()[1]
     values = dict(number=r["id"], amount=b.money(r["amount"]), deadline=deadline,
                   rules=b.STORE.setting("payment_rules"))
     if r["method"] == "card":
@@ -224,8 +224,6 @@ def receipt_caption(r):
     lines = [f"💳 رسید شارژ #{r['id']}", f"مبلغ: {b.money(r['amount'])}",
              f"کاربر: {(u and u['first_name']) or '—'}" + (f" (@{u['username']})" if u and u["username"] else ""),
              f"شناسه: {r['user_id']}"]
-    if u and u["phone"]:
-        lines.append(f"تلفن: {u['phone']}")
     if r["bot_id"]:
         lines.append(f"ربات: @{b.STORE.bot(r['bot_id'])['username']}")
     if r["note"]:
@@ -477,6 +475,9 @@ async def decide(actor, table, rid, approve, reason=""):
     await b.alert(event, r["bot_id"], r["user_id"], f"{'شارژ کیف پول' if table == 'topups' else 'برداشت'} "
                                              f"{b.money(r['amount'])} {'تأیید' if approve else 'رد'} شد."
                                              + (f"\nدلیل: {reason}" if reason else ""))
+    if event == "topup_ok":
+        import sarfix_flows as flows
+        await flows.start("after_topup", r["bot_id"], r["user_id"])
     if reason:
         b.STORE.audit(actor, "topup_reason", f"{rid} {reason}")
 

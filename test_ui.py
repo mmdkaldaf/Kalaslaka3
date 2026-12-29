@@ -206,11 +206,11 @@ class Guide(UiFlow):
         self.assertIn("آموزش", await self.say(self.mother, 9, "/tutorial"))
 
     async def test_user_pages_have_back_and_main_menu(self):
-        for data in ("w:home", "w:tx:0", "w:subs", "plans", "acc:me", "acc:prefs", "tk:home", "dl:list:0", "g:agency",
+        for data in ("w:home", "w:tx:0", "w:subs", "plans", "acc:me", "tk:home", "dl:list:0", "g:agency",
                      "g:invite", "w:wd"):
             text, buttons = await self.press(self.mother, 9, data)
             self.assertIn("home", buttons, data)
-        for name in ("download", "sub", "wallet", "invite", "agency", "history", "account", "prefs", "help",
+        for name in ("download", "sub", "wallet", "invite", "agency", "history", "account", "help",
                      "support", "tutorial", "mybots"):
             self.assertIn(f"m:{name}", (await self.press(self.mother, 9, "home"))[1])
             text, buttons = await self.press(self.mother, 9, f"m:{name}")

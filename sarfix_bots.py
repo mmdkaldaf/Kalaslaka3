@@ -4,7 +4,7 @@ import os, re, time, shutil, sqlite3, asyncio, logging
 from contextlib import asynccontextmanager
 from aiohttp import web
 from telegram import Bot, Update, InlineKeyboardButton as Btn, InlineKeyboardMarkup, ReplyKeyboardMarkup
-from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telethon import TelegramClient
 from telethon.errors import RPCError
 from telethon.sessions import StringSession
@@ -13,6 +13,7 @@ from telegram.ext import (ApplicationBuilder, CommandHandler, MessageHandler, Ca
 
 import sarfix_config as config
 import sarfix_core as core
+import sarfix_format as formatting
 import sarfix_texts as tx
 import sarfix_app as app_core
 import sarfix_deploy as deploy
@@ -46,7 +47,7 @@ _mtproto_lock = asyncio.Lock()
 DOWNLOAD, SUB, WALLET, INVITE, AGENCY, HISTORY, HELP, SUPPORT, MYBOTS, MANAGE = (
     "⬇️ دانلود", "📦 اشتراک من", "💰 کیف پول", "🎁 دعوت دوستان", "🤝 نمایندگی", "🕘 تاریخچه",
     "📖 راهنما", "🆘 پشتیبانی", "🤖 ربات‌های من", "⚙️ مدیریت ربات")
-ACCOUNT, PREFS = "👤 حساب من", "🔧 تنظیمات"
+ACCOUNT = "👤 حساب من"
 
 
 class Redact(logging.Formatter):
@@ -175,7 +176,7 @@ def admit(bot_id, uid):
     """دلیل رد، یا None."""
     if STORE.is_blocked(bot_id, uid):
         until = STORE.suspended_until(bot_id, uid)
-        reason = f"حساب تو تا {time.strftime('%Y-%m-%d %H:%M', time.gmtime(until))} UTC تعلیق شده است." \
+        reason = f"حساب تو تا {core.jalali_time(until)} (وقت تهران) تعلیق شده است." \
             if until else "دسترسی تو مسدود شده است."
         return reason if rate_ok((bot_id, uid)) else Quiet(reason)
     staff = bot_id == 0 and is_staff(uid)  # مدیران در ربات مادر حتی وقتی برای عموم بسته است
@@ -217,7 +218,7 @@ def handler(fn):
 
 # ورودی‌های متنی پنل مدیریت
 ADMIN_INPUTS = ("rreason", "p_", "e_", "bc_", "g_new", "g_cf", "g_camp", "g_percent", "g_acode", "t_staff", "t_note",
-                "t_find", "pnew", "pf", "adj")
+                "t_find", "pnew", "pf", "adj", "jn_")
 
 
 def error_nav(update, ask):
@@ -303,7 +304,13 @@ async def notify(bot_id, user_id, text, **kwargs):
     application = CHILDREN.get(bot_id)
     if application:
         try:
-            await application.bot.send_message(user_id, text, **kwargs)
+            try:
+                await application.bot.send_message(user_id, text, **kwargs)
+            except RetryAfter as e:  # محدودیت تلگرام رعایت و یک بار دوباره فرستاده می‌شود
+                await asyncio.sleep(float(getattr(e.retry_after, "total_seconds", lambda: e.retry_after)()))
+                await application.bot.send_message(user_id, text, **kwargs)
+        except Forbidden:
+            STORE.mark_gone(bot_id, user_id)
         except TelegramError as e:
             log.warning("message to %s via bot %s failed: %s: %s", user_id, bot_id, type(e).__name__, e)
 
@@ -332,10 +339,32 @@ async def close_reader(bot_id):
 # ---------------- کاربر ----------------
 @handler
 async def start(update, ctx):
+    await announce_new_user(tenant(ctx), update.effective_user)
+    await greet(update, ctx)
+
+
+async def announce_new_user(bot_id, user):
+    """با اولین /start هر کاربر (نه تکراری) به مالک خبر می‌دهد."""
+    if not STORE.mark_started(bot_id, user.id) or user.id == config.OWNER_ID or not enabled("new_user"):
+        return
+    name = (user.first_name or "—") + (f" (@{user.username})" if user.username else "")
+    where = f"\nربات: @{STORE.bot(bot_id)['username']}" if bot_id else ""
+    await notify(0, config.OWNER_ID, f"🆕 کاربر جدید: {name}\nشناسه: {user.id}{where}",
+                 reply_markup=InlineKeyboardMarkup([[Btn("👤 پروفایل", callback_data=f"adm:u:{bot_id}:{user.id}")]]))
+
+
+async def greet(update, ctx, after_phone=False):
+    """خوش‌آمد و منو: با /start، یا بلافاصله پس از تأیید شماره."""
     bot_id, uid = tenant(ctx), update.effective_user.id
     welcome = STORE.bot(bot_id)["welcome"] if bot_id else None
-    await update.message.reply_text(welcome or tx.t("start.welcome"), reply_markup=menu(bot_id, uid))
+    await update.effective_message.reply_text(welcome or tx.t("start.welcome"), reply_markup=menu(bot_id, uid))
     import sarfix_commands as cmds
+    import sarfix_flows as flows
+    first = STORE.first_start(bot_id, uid)
+    stage = "first_start" if first and flows.load("first_start")["steps"] else "every_start"
+    if after_phone and flows.load("after_phone")["steps"]:
+        stage = "after_phone"
+    await flows.start(stage, bot_id, uid)
     if uid in cmds.privileged(bot_id):  # منوی «/» مدیر پیش از اولین /start قابل تنظیم نیست
         await cmds.sync_chat(ctx.application, bot_id, uid)
 
@@ -426,6 +455,12 @@ async def on_text(update, ctx):
     if ask and ask[0].startswith("bot_"):  # توکن، اسم، خوش‌آمد و قیمت ربات
         import sarfix_mybots as mine
         return await mine.on_input(update, ctx, ask)
+    if ask and ask[0].startswith("jn_"):
+        import sarfix_join as join
+        return await join.on_input(update, ctx, ask)
+    if ask and ask[0] == "flow":
+        import sarfix_flows as flows
+        return await flows.answer(update, ctx, ask)
     if ask and ask[0].startswith("e_"):  # متن تازه ممکن است لینک داشته باشد
         import sarfix_editor as editor
         return await editor.on_input(update, ctx, ask)
@@ -451,6 +486,9 @@ async def on_media(update, ctx):
     import sarfix_downloads as downloads
     import sarfix_support as support
     ask = ctx.user_data.get("ask")
+    if ask and ask[0] == "jn_add":  # پیام فورواردشده از کانال ممکن است رسانه باشد
+        import sarfix_join as join
+        return await join.on_input(update, ctx, ask)
     if ask and ask[0] == "p_restore" and tenant(ctx) == 0 and update.effective_user.id == config.OWNER_ID:
         import sarfix_backup
         return await sarfix_backup.on_file(update, ctx)
@@ -520,7 +558,7 @@ async def newbot(update, ctx):
 async def welcome_cmd(update, ctx):
     bot_id, _ = managed_bot(update, ctx)
     skip = 1 if tenant(ctx) else 2
-    parts = update.message.text.split(None, skip)
+    parts = formatting.capture(update.message.text, update.message.entities).split(None, skip)
     STORE.set_bot(bot_id, update.effective_user.id, "welcome", parts[skip][:1000])
     await update.message.reply_text(tx.t("bots.welcome_saved"))
 
@@ -813,16 +851,20 @@ def add_handlers(application, bot_id):
     import sarfix_tutorial as tutorial
     import sarfix_mybots as mine
     import sarfix_search as search
+    import sarfix_off as off
+    import sarfix_flows as flows
+    import sarfix_phone as phone
+    import sarfix_join as join
     application.bot_data["tenant"] = bot_id
     priv = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
     commands = {
         "start": start, "help": help_cmd, "tutorial": tutorial.tutorial_cmd, "quota": quota_cmd, "plans": plans_cmd, "buy": buy_cmd,
         "wallet": finance.wallet_cmd, "topup": topup_cmd, "invite": growth.invite_cmd, "agency": growth.agency_cmd,
         "withdraw": withdraw_cmd, "history": downloads.history_cmd, "welcome": welcome_cmd, "price": price_cmd,
-        "botname": botname_cmd, "support": support.support_cmd, "account": users.account_cmd, "prefs": users.prefs_cmd}
+        "botname": botname_cmd, "support": support.support_cmd, "account": users.account_cmd}
     buttons = {"download": download_hint, "sub": quota_cmd, "wallet": finance.wallet_cmd, "invite": growth.invite_cmd,
                "agency": growth.agency_cmd, "history": downloads.history_cmd, "help": help_cmd,
-               "support": support.support_cmd, "tutorial": tutorial.tutorial_cmd, "search": search.search_cmd, "manage": mine.manage, "account": users.account_cmd, "prefs": users.prefs_cmd}
+               "support": support.support_cmd, "tutorial": tutorial.tutorial_cmd, "search": search.search_cmd, "manage": mine.manage, "account": users.account_cmd}
     if bot_id == 0:
         commands.update({
             "newbot": newbot, "bots": mine.mybots, "admin": admin_cmd, "plans_admin": plans_admin, "addplan": addplan,
@@ -834,16 +876,23 @@ def add_handlers(application, bot_id):
             "finduser": users.finduser_cmd, "note": users.note_cmd, "addadmin": users.addadmin_cmd})
         buttons.update({"newbot": mine.new_bot, "mybots": mine.mybots})
     application.bot_data["menu"] = buttons
+    application.add_handler(CallbackQueryHandler(phone.gate), group=-3)  # پیش از تأیید شماره هیچ‌چیز اجرا نمی‌شود
+    application.add_handler(MessageHandler(filters.ALL & ~filters.CONTACT & priv, phone.gate), group=-3)
+    application.add_handler(CallbackQueryHandler(join.gate), group=-2)
+    application.add_handler(MessageHandler(filters.ALL & ~filters.CONTACT & priv, join.gate), group=-2)
+    application.add_handler(CallbackQueryHandler(off.gate), group=-1)  # دکمه‌ی غیرفعال به هیچ Handlerی نمی‌رسد
+    application.add_handler(MessageHandler(filters.TEXT & priv, off.gate), group=-1)
     for name, fn in commands.items():
         application.add_handler(CommandHandler(name, fn, filters=priv))
     for pattern, fn in ((r"^(buy|pay|code):", finance.on_purchase), (r"^w:", finance.on_wallet),
                         (r"^fin:", finance.on_finance), (r"^rc:(ok|no|nr|why|back|stop):\d+$", finance.on_receipt_decision),
                         (r"^g:", growth.on_user), (r"^gr:", growth.on_admin), (r"^p:", panel.on_panel),
                         (r"^plans$", plans_cmd), (r"^tk:", support.on_user), (r"^ta:", support.on_staff),
-                        (r"^bc:", broadcast.on_broadcast), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),
+                        (r"^bc:", broadcast.on_broadcast), (r"^go:", broadcast.on_go), (r"^ads:(on|off)$", broadcast.on_ads), (r"^join:check$", join.on_check),
+                        (r"^jn:", join.on_panel), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),
                         (r"^rep:", on_report), (r"^dl:", downloads.on_download), (r"^(mb|tog):", mine.on_button),
                         (r"^acc:", users.on_account), (r"^adm:", users.on_admin), (r"^ed:", editor.on_editor),
-                        (r"^tut:", tutorial.on_tutorial), (r"^(home$|m:)", tutorial.on_home)):
+                        (r"^tut:", tutorial.on_tutorial), (r"^fl:", flows.on_button), (r"^(home$|m:)", tutorial.on_home)):
         application.add_handler(CallbackQueryHandler(fn, pattern=pattern))
     application.add_error_handler(on_error)
     for name, fn in buttons.items():
@@ -907,6 +956,8 @@ async def post_init(application):
     deploy.STATE["mother"] = application
     STORE.recover(CFG.files_dir)
     STORE.recover_deliveries()
+    import sarfix_phone
+    sarfix_phone.encrypt_legacy()
     app_core.purge_readers()
     try:  # فایل‌های مانده از نسخه‌ی قبل همین ابتدا پاک می‌شوند (دیتابیس نه)
         log.info("startup cleanup: %s expired links, %s files removed", *app_core.sweep())

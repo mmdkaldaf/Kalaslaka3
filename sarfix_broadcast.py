@@ -3,14 +3,16 @@
 پیش‌نویس در ctx.user_data است و تا «تأیید و ارسال» چیزی در صف نمی‌رود.
 فایل رسانه یک بار از ربات مادر دانلود و روی Volume نگه داشته می‌شود، چون file_id بین ربات‌ها معتبر نیست."""
 import asyncio, os, re, secrets, time
-from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup, InputFile
-from telegram.error import RetryAfter, TelegramError
+from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup, InputFile, Update
+from telegram.error import Forbidden, RetryAfter, TelegramError
 
 import sarfix_config as config
 import sarfix_bots as b
 import sarfix_core as core
+import sarfix_format as formatting
 import sarfix_finance as fin
 import sarfix_support as support
+import sarfix_texts as tx
 
 show, date, back, nav, ask = fin.show, fin.date, fin.back, fin.nav, fin.ask
 PAGE = fin.PAGE
@@ -19,6 +21,13 @@ TARGETS = {"all": "همه", "active": "فعال (۷ روز)", "inactive": "غی�
            "owners": "مالکان ربات"}
 DELAYS = {"0": "همین حالا", "60": "۱ ساعت بعد", "360": "۶ ساعت بعد", "1440": "۲۴ ساعت بعد"}
 MAX_DELAY = 30 * 24 * 60
+URL = r"(https?|tg)://\S{3,500}"
+# دکمه‌های خود ربات که می‌شود زیر پیام گذاشت: (کلید متن دکمه، مقصد). در ربات‌های فرزند هم کار می‌کنند.
+INTERNAL = (("btn.plans", "plans"), ("menu.wallet", "w:home"), ("btn.topup", "w:top"), ("btn.subs", "w:subs"),
+            ("menu.download", "m:download"), ("menu.account", "acc:me"), ("btn.my_downloads", "dl:list:0"),
+            ("menu.invite", "g:invite"), ("menu.agency", "g:agency"), ("btn.gift", "g:gift"),
+            ("menu.support", "tk:home"), ("btn.ticket_new", "tk:new"), ("menu.tutorial", "tut:home"),
+            ("btn.main_menu", "home"))
 
 
 def media_path(broadcast_id):
@@ -32,8 +41,51 @@ def target_title(target):
     return TARGETS[target]
 
 
-def keyboard(text, url):
-    return Markup([[Btn(text, url=url)]]) if text else None
+def keyboard(text, target):
+    """target: آدرس اینترنتی، یا یکی از مقصدهای INTERNAL."""
+    rows = []
+    if text:
+        rows.append([Btn(text, url=target) if re.fullmatch(URL, target) else Btn(text, callback_data=f"go:{target}")])
+    rows.append([Btn(tx.t("btn.ads_off"), callback_data="ads:off")])  # زیر هر پیام تبلیغی
+    return Markup(rows)
+
+
+async def on_ads(update, ctx):
+    """لغو یا ازسرگیری تبلیغ؛ عمداً بدون هیچ شرطی کار می‌کند و خود پیام پاک نمی‌شود."""
+    q = update.callback_query
+    wanted = q.data == "ads:on"
+    bot_id, uid = b.tenant(ctx), update.effective_user.id
+    b.STORE.seen(bot_id, uid)
+    b.STORE.set_ads(uid, wanted)
+    await q.answer(tx.t("notice.ads_on" if wanted else "notice.ads_off")[:200], show_alert=True)
+    old = q.message.reply_markup.inline_keyboard if getattr(q.message, "reply_markup", None) else ()
+    swap = Btn(tx.t("btn.ads_off" if wanted else "btn.ads_on"), callback_data="ads:off" if wanted else "ads:on")
+    rows = [[swap if x.callback_data == q.data else x for x in row] for row in old]
+    if rows:
+        try:
+            await q.edit_message_reply_markup(Markup(rows))
+        except TelegramError:
+            pass
+
+
+async def on_go(update, ctx):
+    """دکمه‌ی داخلیِ زیر پیام همگانی: همان دکمه‌ی ربات، با پاسخ در پیام تازه."""
+    import sarfix_users as users
+    target = update.callback_query.data[3:]
+    if target not in (t for _, t in INTERNAL):
+        return await update.callback_query.answer()
+    data = update.to_dict()
+    query = data["callback_query"]
+    for row in query["message"].get("reply_markup", {}).get("inline_keyboard", []):
+        for button in row:
+            if button.get("callback_data") == f"go:{target}":
+                button["callback_data"] = target
+    query["data"] = target
+    token = users.FRESH.set(True)
+    try:  # همه‌ی بررسی‌ها (تأیید شماره، دکمه‌ی غیرفعال، سقف درخواست) دوباره اعمال می‌شوند
+        await ctx.application.process_update(Update.de_json(data, ctx.bot))
+    finally:
+        users.FRESH.reset(token)
 
 
 def draft_of(ctx, nonce=None):
@@ -67,7 +119,10 @@ def draft_view(draft):
     delay = draft["delay"]
     when = DELAYS.get(str(delay), f"{delay} دقیقه بعد")
     kind = support.MEDIA.get(draft["media"] and draft["media"][0], "متن")
-    button = " → ".join(draft["button"]) if draft["button"] else "—"
+    button = "—"
+    if draft["button"]:
+        title, link = draft["button"]
+        button = f"{title} → {link}" if re.fullmatch(URL, link) else f"{title} (دکمه‌ی خود ربات)"
     text = (f"پیش‌نویس\nگیرنده: {target_title(draft['target'])} · {b.STORE.audience_size(draft['target'])} نفر\n"
             f"نوع: {kind}\nزمان: {when}\nدکمه: {button}\n\n{draft['text'][:2500]}")
     n = draft["nonce"]
@@ -77,6 +132,13 @@ def draft_view(draft):
                [Btn(("• " if str(delay) == k else "") + t, callback_data=f"bc:d:{n}:{k}") for k, t in DELAYS.items()],
                [Btn("⏱ زمان دلخواه", callback_data=f"bc:when:{n}"), Btn("✖️ انصراف", callback_data="bc:drop")]]
     return text, buttons
+
+
+def button_view(nonce):
+    items = [Btn(tx.t(key), callback_data=f"bc:int:{nonce}:{i}") for i, (key, _) in enumerate(INTERNAL)]
+    return ("برای دکمه‌ی لینک «عنوان دکمه | آدرس» را بفرست. مثال: کانال ما | https://t.me/name\n\n"
+            "یا یکی از دکمه‌های خود ربات را انتخاب کن:",
+            [items[i:i + 2] for i in range(0, len(items), 2)] + [back(f"bc:show:{nonce}")])
 
 
 def list_view(page):
@@ -102,7 +164,7 @@ def detail_view(bid):
     c = b.STORE.broadcast_counts(bid)
     total = sum(c.values())
     lines = [f"📢 پیام #{bid} · {state(row, c)}",
-             f"زمان ارسال: {time.strftime('%Y-%m-%d %H:%M', time.gmtime(row['send_at']))} UTC",
+             f"زمان ارسال: {core.jalali_time(row['send_at'])}",
              f"گیرنده: {total} · موفق: {c.get('sent', 0)} · ناموفق: {c.get('failed', 0)} · "
              f"در صف: {c.get('pending', 0) + c.get('sending', 0)} · متوقف‌شده: {c.get('cancelled', 0)}",
              f"پیشرفت: {(total - c.get('pending', 0) - c.get('sending', 0)) * 100 // total if total else 100}٪"]
@@ -156,10 +218,15 @@ async def on_broadcast(update, ctx):
         elif action == "btn":
             draft = draft_of(ctx, args[0])
             if not draft["button"]:
-                return await ask(update, ctx, ("bc_button", args[0]),
-                                 "«عنوان دکمه | آدرس» را بفرست. مثال: کانال ما | https://t.me/name",
-                                 f"bc:show:{args[0]}")
-            draft["button"] = None
+                ctx.user_data["ask"] = ("bc_button", args[0])
+                view = button_view(args[0])
+            else:
+                draft["button"] = None
+                view = draft_view(draft)
+        elif action == "int":
+            draft = draft_of(ctx, args[0])
+            key, target = INTERNAL[int(args[1])]
+            draft["button"] = (tx.t(key), target)
             view = draft_view(draft)
         elif action == "when":
             draft_of(ctx, args[0])
@@ -213,10 +280,10 @@ async def on_input(update, ctx, state):
     try:
         if kind == "bc_body":
             media = support.media_of(message)
-            text = (message.text or message.caption or "").strip()
+            text = formatting.capture(message.text or message.caption, message.entities or message.caption_entities)
             if not text and not media:
                 raise core.UserError("پیام خالی است.")
-            if media and len(text) > 1024:
+            if media and len(formatting.plain(text)) > 1024:
                 raise core.UserError("توضیح رسانه حداکثر ۱۰۲۴ نویسه است.")
             draft = ctx.user_data["draft"] = {"nonce": secrets.token_hex(4), "target": state[1], "text": text[:4000],
                                              "media": media, "button": None, "delay": 0}
@@ -225,7 +292,7 @@ async def on_input(update, ctx, state):
             text = (message.text or "").strip()
             if kind == "bc_button":
                 title, _, url = (p.strip() for p in text.partition("|"))
-                if not title or len(title) > 40 or not re.fullmatch(r"(https?|tg)://\S{3,500}", url):
+                if not title or len(title) > 40 or not re.fullmatch(URL, url):
                     raise core.UserError("مثال درست: کانال ما | https://t.me/name")
                 draft["button"] = (title, url)
             else:  # bc_when
@@ -260,7 +327,18 @@ async def send_one(application, row):
             b.STORE.db.execute("INSERT OR IGNORE INTO broadcast_files VALUES (?,?,?)", (bid, bot_id, sent.file_id))
 
 
+def skip_reason(row):
+    """دلیل نفرستادن در لحظه‌ی ارسال (وضعیت کاربر پس از ساخت صف عوض شده)."""
+    cap = int(b.STORE.setting("ads_per_day"))
+    if b.STORE.ads_off(row["user_id"]):
+        return "تبلیغ را لغو کرده"
+    if cap and b.STORE.ads_today(row["user_id"]) >= cap:
+        return "سقف تبلیغ روزانه"
+    return None
+
+
 async def send_due(limit=20):
+    gap = 1 / int(b.STORE.setting("broadcast_rate"))
     for row in b.STORE.due_deliveries(limit):
         # توقف ممکن است وسط همین دسته زده شده باشد
         if not b.STORE.one("SELECT 1 FROM deliveries WHERE broadcast_id = ? AND bot_id = ? AND user_id = ? "
@@ -270,6 +348,10 @@ async def send_due(limit=20):
         if not application or b.STORE.is_blocked(row["bot_id"], row["user_id"]):
             b.STORE.mark_delivery(row, "failed", "ربات خاموش" if not application else "کاربر مسدود")
             continue
+        reason = skip_reason(row)
+        if reason:
+            b.STORE.mark_delivery(row, "cancelled", reason)
+            continue
         b.STORE.mark_delivery(row, "sending")
         try:
             await send_one(application, row)
@@ -277,10 +359,14 @@ async def send_due(limit=20):
             b.STORE.mark_delivery(row, "pending")
             await asyncio.sleep(float(getattr(e.retry_after, "total_seconds", lambda: e.retry_after)()))
             return
+        except Forbidden:  # ربات را بلاک کرده یا حسابش حذف شده
+            b.STORE.mark_delivery(row, "failed", "ربات را بلاک کرده")
+            b.STORE.mark_gone(row["bot_id"], row["user_id"])
         except (TelegramError, OSError) as e:
             b.STORE.mark_delivery(row, "failed", type(e).__name__)
         else:
             b.STORE.mark_delivery(row, "sent")
+        await asyncio.sleep(gap)
     for r in b.STORE.finished_broadcasts():
         if os.path.exists(media_path(r["id"])):
             os.remove(media_path(r["id"]))

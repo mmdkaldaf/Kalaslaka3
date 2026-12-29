@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """SARFIX — حساب کاربر و پنل کاربران/مدیران/گزارش عملیات. ابزارها و STORE از sarfix_bots گرفته می‌شوند.
 هر دکمه‌ی مدیریتی مجوز را دوباره در سرور بررسی می‌کند؛ داده‌ی Callback قابل اعتماد نیست."""
+import contextvars
 import time
 from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup, KeyboardButton, ReplyKeyboardMarkup
 from telegram.error import BadRequest
@@ -9,6 +10,7 @@ from telegram.ext import filters
 import sarfix_bots as b
 import sarfix_core as core
 import sarfix_downloads as dl
+import sarfix_phone as phones
 import sarfix_roles as roles
 import sarfix_settings as conf
 import sarfix_texts as tx
@@ -20,10 +22,10 @@ FILTERS = {"all": "همه", "active": "فعال", "new": "جدید", "subs": "ا
 
 
 def date(ts):
-    return time.strftime("%Y-%m-%d", time.gmtime(ts)) if ts else "—"
+    return core.jalali(ts) if ts else "—"
 
 
-ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:", "rc:")
+ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:", "rc:", "jn:")
 MAIN_MENU = "🏠 منوی اصلی"
 
 
@@ -52,6 +54,10 @@ def with_nav(update, buttons):
     return list(buttons) + [extra]
 
 
+# صفحه‌ای که از دکمه‌ی زیر پیام همگانی باز می‌شود در پیام تازه می‌آید تا خود پیام پاک نشود
+FRESH = contextvars.ContextVar("fresh", default=False)
+
+
 async def show(update, text, buttons):
     """دکمه: همان پیام ویرایش می‌شود؛ دستور: پیام تازه."""
     buttons = with_nav(update, buttons)
@@ -60,6 +66,8 @@ async def show(update, text, buttons):
     if not q:
         return await update.effective_message.reply_text(text[:4000], reply_markup=kb)
     await q.answer()
+    if FRESH.get():
+        return await q.message.reply_text(text[:4000], reply_markup=kb)
     try:
         await q.edit_message_text(text[:4000], reply_markup=kb)
     except BadRequest as e:
@@ -87,24 +95,19 @@ def account_view(bot_id, uid):
                        "WHERE bot_id = ? AND user_id = ? AND status = 'done'", bot_id, uid)
     group = user_group(bot_id, uid)
     text = tx.t("account.home", name=u["first_name"] or "", username=f" (@{u['username']})" if u["username"] else "",
-                id=uid, date=core.jalali(u["created_at"], b.CFG.tz_min), subs=len(b.STORE.active_subs(bot_id, uid)),
+                id=uid, date=date(u["created_at"]), subs=len(b.STORE.active_subs(bot_id, uid)),
                 downloads=done["c"], size=core.human_bytes(done["s"]), balance=b.money(b.STORE.balance(bot_id, uid)),
                 earnings=b.money(b.STORE.balance(bot_id, uid, "earnings")), ref_code=f"ref{uid}",
-                phone=u["phone"] or "ثبت نشده", group=group, role="", **b.STORE.account_counts(bot_id, uid))
-    calls = {"btn.phone": "acc:phone", "btn.pays": "w:pays", "btn.prefs": "acc:prefs", "btn.plans": "plans"}
-    if u["phone"]:
+                phone="تأیید شده ✅" if phones.has_number(uid) else "ثبت نشده", group=group, role="", **b.STORE.account_counts(bot_id, uid))
+    calls = {"btn.phone": "acc:phone", "btn.pays": "w:pays", "btn.plans": "plans"}
+    if phones.required() or not b.config.fernet:  # شماره‌ی تأییدشده حذف‌شدنی نیست؛ بدون کلید ذخیره نمی‌شود
+        del calls["btn.phone"]
+    elif phones.has_number(uid):
         calls["btn.phone"] = "acc:nophone"
     labels = {k: tx.t(k) for k in calls}
-    if u["phone"]:
+    if calls.get("btn.phone") == "acc:nophone":
         labels["btn.phone"] = tx.t("btn.phone_remove")
     return text, tx.arrange("account", {k: Btn(labels[k], callback_data=data) for k, data in calls.items()})
-
-
-def prefs_view(bot_id, uid):
-    on = bool(b.STORE.user(bot_id, uid)["notify"])
-    return (tx.t("account.prefs_on" if on else "account.prefs_off"),
-            [[Btn(tx.t("btn.broadcast_off" if on else "btn.broadcast_on"), callback_data=f"acc:notify:{int(not on)}")],
-             [Btn(tx.t("btn.back"), callback_data="acc:me")]])
 
 
 @b.handler
@@ -113,23 +116,15 @@ async def account_cmd(update, ctx):
 
 
 @b.handler
-async def prefs_cmd(update, ctx):
-    await show(update, *prefs_view(b.tenant(ctx), update.effective_user.id))
-
-
-@b.handler
 async def on_account(update, ctx):
     """فقط حساب خود فشاردهنده‌ی دکمه؛ شناسه‌ای از Callback خوانده نمی‌شود."""
     parts = update.callback_query.data.split(":")
     bot_id, uid = b.tenant(ctx), update.effective_user.id
-    if parts[1] == "notify":
-        b.STORE.set_notify(bot_id, uid, parts[2] == "1")
     if parts[1] == "phone":
         return await ask_phone(update)
-    if parts[1] == "nophone":
-        b.STORE.set_phone(bot_id, uid, None)
-    view = account_view if parts[1] in ("me", "nophone") else prefs_view
-    await show(update, *view(bot_id, uid))
+    if parts[1] == "nophone" and not phones.required():
+        phones.forget(uid)
+    await show(update, *account_view(bot_id, uid))  # دکمه‌های قدیمیِ «تنظیمات» هم به حساب می‌رسند
 
 
 async def ask_phone(update):
@@ -165,9 +160,18 @@ async def on_contact(update, ctx):
     bot_id, uid, contact = b.tenant(ctx), update.effective_user.id, update.message.contact
     if contact.user_id != uid:  # شماره‌ی دیگران ثبت نمی‌شود
         raise core.UserError("فقط شماره‌ی خودت را با دکمه‌ی «اشتراک شماره» بفرست.")
-    phone = "+" + contact.phone_number.lstrip("+")[:20]
-    b.STORE.set_phone(bot_id, uid, phone)
+    if not b.config.fernet:
+        return await update.message.reply_text(tx.t("account.phone_skipped"), reply_markup=b.menu(bot_id, uid))
+    first = phones.required() and not phones.verified(uid)
+    phones.save(bot_id, uid, "+" + contact.phone_number.lstrip("+")[:20], consent=phones.required())
     await update.message.reply_text(tx.t("account.phone_saved"), reply_markup=b.menu(bot_id, uid))
+    if first:
+        await b.greet(update, ctx, after_phone=True)
+        import sarfix_join as join
+        rows = [] if join.exempt(uid) else await join.missing(uid)
+        if rows:
+            await join.prompt(update, rows)
+        return
     await show(update, *account_view(bot_id, uid))
 
 
@@ -200,16 +204,17 @@ def profile_view(actor, bot_id, uid):
     until = b.STORE.suspended_until(bot_id, uid)
     status = "مسدود" if blocked else "فعال"
     if until:
-        status = "تعلیق تا " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
+        status = "تعلیق تا " + core.jalali_time(until)
     done = b.STORE.one("SELECT COUNT(*) c, COALESCE(SUM(bytes),0) s FROM jobs "
                        "WHERE bot_id = ? AND user_id = ? AND status = 'done'", bot_id, uid)
     lines = [f"👤 {u['first_name'] or ''}" + (f" (@{u['username']})" if u["username"] else ""),
              f"شناسه: {uid} · ربات {bot_id}",
              f"عضویت: {date(u['created_at'])} · آخرین فعالیت: {date(u['last_seen'])}",
              f"وضعیت: {status}",
-             f"تلفن: {u['phone'] or '—'}",
              f"معرف: {u['referrer_id'] or '—'}",
              f"دانلود موفق: {done['c']} · {core.human_bytes(done['s'])}"]
+    if actor == b.config.OWNER_ID:
+        lines.append(f"تلفن: {phones.number(uid) or '—'}")
     if b.can(actor, "finance.view"):
         lines.append(f"کیف پول: {b.money(b.STORE.balance(bot_id, uid))} · درآمد: "
                      f"{b.money(b.STORE.balance(bot_id, uid, 'earnings'))}")
@@ -291,7 +296,7 @@ async def addadmin_cmd(update, ctx):
 
 
 # ---------------- گزارش عملیات ----------------
-ACTIONS = {
+ACTIONS = {"join": "عضویت اجباری", "button_off": "غیرفعال‌کردن دکمه", "flow": "پیام مرحله‌ای", "color_auto": "رنگ‌آمیزی خودکار", "command_off": "حذف دستور از منو", "command_on": "برگرداندن دستور به منو", "button_on": "فعال‌کردن دکمه", 
     "text": "تغییر متن", "menu": "تغییر چیدمان",
     "addplan": "ساخت پلن", "setplan": "ویرایش پلن", "plan_deleted": "حذف پلن", "adjust": "اصلاح کیف پول",
     "agent": "وضعیت نماینده", "agent_percent": "درصد نماینده", "backup": "پشتیبان‌گیری", "ban": "مسدودی ربات",
@@ -346,7 +351,7 @@ def audit_text(action, detail):
 
 def audit_view(page):
     rows = b.STORE.q("SELECT * FROM audit ORDER BY id DESC LIMIT 11 OFFSET ?", page * 10)
-    lines = [f"{time.strftime('%m-%d %H:%M', time.gmtime(r['created_at']))} · {r['actor']} · "
+    lines = [f"{core.jalali_time(r['created_at'])} · {r['actor']} · "
              f"{audit_text(r['action'], r['detail'])}" for r in rows[:10]]
     nav = []
     if page > 0:

@@ -32,9 +32,9 @@ def val(sql, *args):
 
 
 def since_of(days):
-    """امروز = از ابتدای روز UTC؛ بقیه = همان تعداد روز گذشته."""
+    """امروز = از ابتدای روز تهران؛ بقیه = همان تعداد روز گذشته."""
     now = int(time.time())
-    return now - now % DAY if days == 1 else now - days * DAY
+    return now - (now + core.TEHRAN_MIN * 60) % DAY if days == 1 else now - days * DAY
 
 
 def files_size():
@@ -51,6 +51,7 @@ def home_buttons(uid):
         (may("tickets.manage"), "🎫 تیکت‌ها", "ta:home"),
         (may("broadcast.send"), "📢 پیام همگانی", "bc:home"),
         (may("settings.manage"), "🔔 اعلان‌ها", "nt:home"),
+        (may("settings.manage"), "📣 عضویت اجباری", "jn:home"),
         (may("bots.view", "bots.manage"), "🤖 ربات‌ها", "p:bots:0"),
         (may("finance.view", "plans.manage"), "💳 مالی و اشتراک", "fin:home"),
         (may("plans.manage", "agents.manage", "settings.manage", "finance.approve"), "🌱 کد و نمایندگان", "gr:home"),
@@ -307,7 +308,7 @@ CATEGORIES = {"telegram": "تلگرام", "database": "دیتابیس", "storage
 
 
 def stamp(ts):
-    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts)) if ts else "—"
+    return core.jalali_time(ts) if ts else "—"
 
 
 def security_view():
@@ -602,7 +603,7 @@ async def on_panel(update, ctx):
                 await backup_files.send(os.path.join(b.BACKUP_DIR, name))
         elif action == "rst":
             return await ask(update, ctx, ("p_restore",),
-                             "فایل ‎.backup را همین‌جا بفرست. پیش از جایگزینی تأیید می‌گیرم.", "p:bk")
+                             "فایل ‎.backup (یا ‎.db) را همین‌جا بفرست. پیش از جایگزینی تأیید می‌گیرم.", "p:bk")
         elif action == "rsty":
             data = ctx.user_data.pop("restore", None)
             if not data:

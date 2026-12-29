@@ -35,8 +35,11 @@ def token_hash_if_valid(token: str, secret: bytes):
 
 
 # ---------- سیاست دسترسی ----------
-def jalali(ts, tz_min=0):
-    """تاریخ شمسی (سال/ماه/روز) برای زمان یونیکس."""
+TEHRAN_MIN = 210  # ایران از ۱۴۰۱ ساعت تابستانی ندارد
+
+
+def jalali(ts, tz_min=TEHRAN_MIN):
+    """تاریخ شمسی (سال/ماه/روز) برای زمان یونیکس، به وقت تهران."""
     t = time.gmtime(ts + tz_min * 60)
     gy, gm, gd = t.tm_year, t.tm_mon, t.tm_mday
     leap_year = gy + 1 if gm > 2 else gy
@@ -51,6 +54,11 @@ def jalali(ts, tz_min=0):
         days = (days - 1) % 365
     jm, jd = (1 + days // 31, 1 + days % 31) if days < 186 else (7 + (days - 186) // 30, 1 + (days - 186) % 30)
     return f"{jy}/{jm:02d}/{jd:02d}"
+
+
+def jalali_time(ts):
+    """تاریخ شمسی و ساعت تهران."""
+    return f"{jalali(ts)} {time.strftime('%H:%M', time.gmtime(ts + TEHRAN_MIN * 60))}"
 
 
 # ---------- روز سهمیه ----------

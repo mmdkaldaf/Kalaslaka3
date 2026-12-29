@@ -5,8 +5,12 @@ from telegram import InlineKeyboardButton as Btn
 
 import sarfix_bots as b
 import sarfix_colors as colors
+import sarfix_commands as cmds
 import sarfix_core as core
 import sarfix_finance as fin
+import sarfix_flows as flows
+import sarfix_format as formatting
+import sarfix_off as off
 import sarfix_texts as tx
 
 show, back, ask = fin.show, fin.back, fin.ask
@@ -41,7 +45,10 @@ def home_view():
     buttons = [Btn(title, callback_data=f"ed:g:{i}:0") for i, title in enumerate(tx.GROUPS.values())]
     buttons = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     buttons += [[Btn("🧩 ترتیب و نمایش دکمه‌ها", callback_data="ed:m")],
-                [Btn("🎨 رنگ دکمه‌ها", callback_data="ed:cl")], back("adm:home")]
+                [Btn("🎨 رنگ دکمه‌ها", callback_data="ed:cl"), Btn("🪄 رنگ‌آمیزی خودکار", callback_data="ed:au")],
+                [Btn("⛔️ دکمه‌های غیرفعال", callback_data="ed:ol")],
+                [Btn("⌨️ دستورهای منوی /", callback_data="ed:cm"), Btn("💬 پیام مرحله‌ای", callback_data="ed:fl")],
+                back("adm:home")]
     return ("✏️ متن‌ها و دکمه‌ها\nیک دسته را انتخاب کن. موردهای تغییرکرده با ✳️ نشان داده می‌شوند.\n"
             "متن‌ها برای ربات مادر و ربات‌های فرزند مشترک‌اند."), buttons
 
@@ -80,6 +87,8 @@ def key_view(key):
     reset = [[Btn("♻️ بازگشت به پیش‌فرض", callback_data=f"ed:r:{key}")]] if changed(key) else []
     if key.startswith(("btn.", "menu.")):
         reset.append([Btn(f"🎨 رنگ: {colors.STYLES[colors.of(key)]}", callback_data=f"ed:c:{key}")])
+        state = "فعال ✅" if off.message_of(key) is None else "غیرفعال ⛔️"
+        reset.append([Btn(f"کارکرد دکمه: {state}", callback_data=f"ed:o:{key}")])
     return text, [row] + reset + [back(group_back(key))]
 
 
@@ -88,7 +97,7 @@ def preview(key, value):
     text = tx.fill(value, SAMPLES)
     if key.startswith(("btn.", "menu.")):
         return f"👁 دکمه این‌طور دیده می‌شود:", [[Btn(text[:60] or "…", callback_data="ed:noop")]]
-    return f"👁 پیش‌نمایش (مقدارها نمونه‌اند):\n\n{text}"[:4000], []
+    return f"👁 پیش‌نمایش (مقدارها نمونه‌اند):\n\n{text}", []
 
 
 def menus_view():
@@ -125,6 +134,28 @@ def colors_view():
             "نوشتن اسمش انتخاب کن.\nنسخه‌های قدیمی تلگرام رنگ را نشان نمی‌دهند."), buttons
 
 
+AUTO_SAMPLES = (("btn.pay", "btn.topup"), ("✅ تأیید", "❌ رد"), ("btn.cancel_input", "btn.delete_link"),
+                ("btn.plans", "menu.wallet"), ("btn.back", "btn.main_menu"))
+
+
+def auto_view():
+    """نمونه‌ها با رنگی که پس از اعمال خواهند داشت (رنگ دستی مقدم است)."""
+    manual, on = colors.matcher(), colors.auto_on()
+
+    def sample(item):
+        label = tx.fill(tx.t(item) if item in tx.TEXTS else item, SAMPLES)
+        style = manual(label) if manual else None
+        style = colors.auto_style(label) if style is None else style
+        return Btn(label[:60], callback_data="ed:noop", api_kwargs={"style": style} if style else None)
+
+    buttons = [[sample(item) for item in row] for row in AUTO_SAMPLES]
+    action = Btn("↩️ برگشت به رنگ‌های قبلی", callback_data="ed:aun") if on else \
+        Btn("✅ اعمال روی همه‌ی دکمه‌ها", callback_data="ed:auy")
+    return (f"🪄 رنگ‌آمیزی خودکار — {'روشن' if on else 'پیش‌نمایش'}\nلغو و حذف 🔴، خرید و تأیید 🟢، بقیه‌ی مسیرها "
+            "🔵. رنگ‌هایی که دستی انتخاب کرده‌ای همان می‌مانند. دکمه‌های زیر نمونه‌اند."), \
+        buttons + [[action], back("ed:home")]
+
+
 def color_view(ctx, target):
     """target: کلید متن، یا «=» برای دکمه‌ای که اسمش در user_data است."""
     if target == "=":
@@ -141,6 +172,127 @@ def color_view(ctx, target):
     return (f"🎨 رنگ دکمه‌ی «{label}»\nفعلی: {colors.STYLES[current]}\nدکمه‌های هم‌اسم هم همین رنگ را می‌گیرند. "
             "نمونه‌ی زیر با رنگ فعلی است:",
             [[Btn(label[:60], callback_data="ed:noop")], options[:2], options[2:], back(back_to)])
+
+
+def offs_view():
+    rows = colors.chosen(colors.OFF)[:40]
+    buttons = [[Btn(f"⛔️ {tx.fill(colors.label_of(target), SAMPLES) or target}"[:60], callback_data=f"ed:oo:{i}")]
+               for i, (target, _) in enumerate(rows)]
+    buttons += [[Btn("🎯 انتخاب دکمه با نوشتن اسمش", callback_data="ed:on")], back("ed:home")]
+    return ("⛔️ دکمه‌های غیرفعال\nدکمه‌ی غیرفعال دیده می‌شود ولی کار نمی‌کند و پیام می‌دهد. دکمه‌های منو و صفحه‌ها "
+            "را از دسته‌ی خودشان و هر دکمه‌ی دیگر (مثل دکمه‌های پنل) را با نوشتن اسمش انتخاب کن. خودِ تو در پنل "
+            "مدیریت هیچ‌وقت قفل نمی‌شوی."), buttons
+
+
+def off_view(ctx, target):
+    """target: کلید متن، یا «=» برای دکمه‌ای که اسمش در user_data است."""
+    if target == "=":
+        label = ctx.user_data.get("off_label")
+        if not label:
+            raise core.UserError("دوباره اسم دکمه را بفرست.")
+        real, back_to = f"={label}", "ed:ol"
+    else:
+        real, back_to = known(target), f"ed:k:{target}"
+        label = tx.fill(tx.template(target), SAMPLES)
+    message = off.message_of(real)
+    if message is None:
+        text = f"دکمه‌ی «{label}» الان فعال است."
+        buttons = [[Btn("⛔️ غیرفعال کن", callback_data=f"ed:os:1:{target}")]]
+    else:
+        shown = message or f"{tx.t('err.button_off')} (پیام پیش‌فرض)"
+        text = f"دکمه‌ی «{label}» غیرفعال است.\nپیامی که کاربر می‌بیند:\n\n{shown}"
+        buttons = [[Btn("✅ فعال کن", callback_data=f"ed:os:0:{target}")],
+                   [Btn("💬 پیام اختصاصی این دکمه", callback_data=f"ed:om:{target}")],
+                   [Btn("✏️ پیام پیش‌فرضِ همه", callback_data="ed:k:err.button_off")]]
+    return text, buttons + [back(back_to)]
+
+
+def target_of(ctx, target):
+    off_view(ctx, target)  # هدف معتبر است
+    return f"={ctx.user_data['off_label']}" if target == "=" else target
+
+
+def commands_view():
+    gone = cmds.removed()
+    buttons = [Btn(f"{'➖' if name in gone else '✅'} /{name}", callback_data=f"ed:ct:{name}") for name, _ in cmds.ALL]
+    rows = [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
+    rows.append([Btn("♻️ برگرداندن همه", callback_data="ed:cr")])
+    return ("⌨️ دستورهای منوی /\n✅ در منو است، ➖ برداشته شده. با زدن هر کدام برداشته یا برگردانده می‌شود.\n"
+            "این فقط فهرست منو را عوض می‌کند؛ اگر کسی دستور را بنویسد همچنان کار می‌کند. تلگرام ممکن است منو را "
+            "چند دقیقه دیرتر تازه کند."), rows + [back("ed:home")]
+
+
+def flows_view():
+    buttons = []
+    for stage, title in flows.STAGES.items():
+        data = flows.load(stage)
+        mark = "⚪️" if not data["steps"] else "🟢" if data["on"] else "⏸"
+        buttons.append([Btn(f"{mark} {title} ({len(data['steps'])})", callback_data=f"ed:fs:{stage}")])
+    return ("💬 پیام و گفت‌وگوی مرحله‌ای\nبرای هر مرحله قدم بساز: «پیام» با دکمه‌ی ادامه، یا «سؤال» که منتظر جواب کاربر "
+            "می‌ماند. جواب‌ها برایت فرستاده می‌شوند."), buttons + [back("ed:home")]
+
+
+def flow_view(stage):
+    data = flows.load(stage)
+    buttons = []
+    for i, step in enumerate(data["steps"]):
+        label = formatting.plain(step["text"]).replace("\n", " ")[:25]
+        buttons.append([Btn(f"✏️ {i + 1}. {label}", callback_data=f"ed:fe:{stage}:{i}"),
+                        Btn("❔ سؤال" if step["ask"] else "💬 پیام", callback_data=f"ed:ft:{stage}:{i}"),
+                        Btn("🗑", callback_data=f"ed:fd:{stage}:{i}")])
+    buttons.append([Btn("➕ پیام", callback_data=f"ed:fa:{stage}:0"),
+                    Btn("➕ سؤال", callback_data=f"ed:fa:{stage}:1")])
+    if data["steps"]:
+        buttons.append([Btn("⏸ خاموش کن" if data["on"] else "▶️ روشن کن", callback_data=f"ed:fo:{stage}"),
+                        Btn("👁 امتحان روی خودم", callback_data=f"ed:fp:{stage}")])
+    state = "روشن" if data["on"] else "خاموش"
+    return (f"💬 {flows.STAGES[stage]} — {state}\nقدم‌ها به ترتیب فرستاده می‌شوند. با زدن «پیام/سؤال» نوع قدم عوض "
+            "می‌شود."), buttons + [back("ed:fl")]
+
+
+def step_of(stage, index):
+    data = flows.load(stage)
+    if not 0 <= index < len(data["steps"]):
+        raise core.UserError("این قدم دیگر وجود ندارد.")
+    return data
+
+
+async def on_flow(update, ctx, actor, action, args):
+    if action == "fl":
+        return flows_view()
+    stage = args[0]
+    if stage not in flows.STAGES:
+        raise core.UserError("مرحله‌ی ناشناخته")
+    index = int(args[1]) if len(args) > 1 else 0
+    if action == "fa":
+        if len(flows.load(stage)["steps"]) >= flows.MAX_STEPS:
+            raise core.UserError(f"هر مرحله حداکثر {flows.MAX_STEPS} قدم دارد.")
+        await ask(update, ctx, ("e_flow", f"{stage}:-1:{index}"),
+                  "متن سؤال را بفرست." if index else "متن پیام را بفرست.", f"ed:fs:{stage}")
+        return None
+    if action == "fe":
+        step = step_of(stage, index)["steps"][index]
+        await ask(update, ctx, ("e_flow", f"{stage}:{index}:{int(step['ask'])}"),
+                  f"متن فعلی:\n{step['text'][:2500]}\n\nمتن تازه را بفرست.", f"ed:fs:{stage}")
+        return None
+    if action == "fd":
+        step_of(stage, index)
+        return (f"قدم {index + 1} حذف شود؟",
+                [[Btn("✅ بله", callback_data=f"ed:fy:{stage}:{index}")], back(f"ed:fs:{stage}", "✖️ انصراف")])
+    if action == "fp":
+        await update.callback_query.answer()
+        await flows.start(stage, 0, actor)
+        return None
+    data = flows.load(stage) if action in ("fs", "fo") else step_of(stage, index)
+    if action == "fy":
+        del data["steps"][index]
+    elif action == "ft":
+        data["steps"][index]["ask"] = not data["steps"][index]["ask"]
+    elif action == "fo":
+        data["on"] = not data["on"]
+    if action != "fs":
+        flows.save(actor, stage, data)
+    return flow_view(stage)
 
 
 def change_menu(actor, name, action, index):
@@ -199,7 +351,7 @@ async def on_editor(update, ctx):
             draft = ctx.user_data.pop("draft", None)
             if not draft or draft[0] != key:
                 raise core.UserError("پیش‌نویس پیدا نشد؛ دوباره متن را بفرست.")
-            problem = tx.problem(key, draft[1])
+            problem = tx.problem(key, formatting.plain(draft[1]))
             if problem:
                 raise core.UserError(problem)
             save(actor, key, draft[1])
@@ -216,6 +368,14 @@ async def on_editor(update, ctx):
             view = key_view(key)
         elif action == "m":
             view = menus_view()
+        elif action in ("fl", "fs", "fa", "fe", "fd", "fy", "ft", "fo", "fp"):
+            view = await on_flow(update, ctx, actor, action, args)
+            if view is None:
+                return
+        elif action in ("au", "auy", "aun"):
+            if action != "au":
+                colors.set_auto(actor, action == "auy")
+            view = auto_view()
         elif action == "cl":
             view = colors_view()
         elif action == "c":
@@ -238,6 +398,39 @@ async def on_editor(update, ctx):
             colors.choose(actor, f"={ctx.user_data['color_label']}" if target == "=" else target,
                           style if style in colors.STYLES else "")
             view = color_view(ctx, target)
+        elif action in ("cm", "ct", "cr"):
+            if action != "cm":
+                gone = cmds.removed()
+                names = [n for n, _ in cmds.ALL]
+                if action == "ct" and args[0] not in names:
+                    raise core.UserError("دستور ناشناخته")
+                for name in ([args[0]] if action == "ct" else gone):
+                    cmds.turn(actor, name, name in gone)
+                await cmds.sync_all()
+            view = commands_view()
+        elif action == "ol":
+            view = offs_view()
+        elif action == "o":
+            view = off_view(ctx, args[0])
+        elif action == "oo":
+            rows = colors.chosen(colors.OFF)
+            if int(args[0]) >= len(rows):
+                view = offs_view()
+            else:
+                target = rows[int(args[0])][0]
+                if target.startswith("="):
+                    ctx.user_data["off_label"] = target[1:]
+                view = off_view(ctx, "=" if target.startswith("=") else target)
+        elif action == "on":
+            return await ask(update, ctx, ("e_off", ""),
+                             "اسم دکمه را همین‌جا بفرست، همان‌طور که روی آن نوشته شده (ایموجی لازم نیست).", "ed:ol")
+        elif action == "os":
+            off.turn(actor, target_of(ctx, args[1]), args[0] == "1")
+            view = off_view(ctx, args[1])
+        elif action == "om":
+            target_of(ctx, args[0])
+            return await ask(update, ctx, ("e_offmsg", args[0]),
+                             f"پیام تازه را بفرست (حداکثر {off.MAX_MESSAGE} حرف).", f"ed:o:{args[0]}")
         elif action in ("mm", "mp", "mr", "up", "dn", "h"):
             name = args[0]
             if name not in tx.MENUS:
@@ -262,6 +455,29 @@ async def on_input(update, ctx, state):
     if b.tenant(ctx) != 0 or uid != b.config.OWNER_ID:
         raise core.UserError("مجوز این کار را نداری.")
     value = update.message.text.strip()
+    marked = formatting.capture(update.message.text, update.message.entities)
+    if state[0] == "e_flow":
+        stage, index, is_ask = key.split(":")
+        if not 0 < len(value) <= tx.MAX_TEXT:
+            ctx.user_data["ask"] = state
+            raise core.UserError(f"متن باید بین ۱ تا {tx.MAX_TEXT} حرف باشد. دوباره بفرست.")
+        data, index = flows.load(stage), int(index)
+        if index < 0:
+            data["steps"].append({"text": marked, "ask": is_ask == "1"})
+        else:
+            step_of(stage, index)
+            data["steps"][index]["text"] = marked
+        flows.save(uid, stage, data)
+        return await show(update, *flow_view(stage))
+    if state[0] == "e_off":
+        ctx.user_data["off_label"] = value[:60]
+        return await show(update, *off_view(ctx, "="))
+    if state[0] == "e_offmsg":
+        if not 0 < len(value) <= off.MAX_MESSAGE:
+            ctx.user_data["ask"] = state
+            raise core.UserError(f"پیام باید بین ۱ تا {off.MAX_MESSAGE} حرف باشد. دوباره بفرست.")
+        off.turn(uid, target_of(ctx, key), True, marked)
+        return await show(update, *off_view(ctx, key))
     if state[0] == "e_color":
         ctx.user_data["color_label"] = value[:60]
         return await show(update, *color_view(ctx, "="))
@@ -269,6 +485,8 @@ async def on_input(update, ctx, state):
     ctx.user_data["ask"] = state  # تا ذخیره یا انصراف، پیام بعدی هم متن تازه است
     if problem:
         raise core.UserError(f"{problem}\nدوباره بفرست.")
+    if not key.startswith(("btn.", "menu.")):  # دکمه قالب نمی‌پذیرد
+        value = marked
     ctx.user_data["draft"] = (key, value)
     text, buttons = preview(key, value)
     await show(update, f"{text}\n\nذخیره شود؟ برای اصلاح، متن دیگری بفرست."[:4000],

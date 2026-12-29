@@ -3,6 +3,8 @@
 
 فایل = Fernet(tar.gz(sarfix.db)) با کلید TOKEN_ENCRYPTION_KEY. کلید داخل فایل نیست و هیچ
 متغیر محیطی هم در آن نمی‌رود؛ توکن ربات‌ها در خود دیتابیس هم رمز شده‌اند.
+بازیابی همه‌ی نسخه‌های قبلی را می‌پذیرد: ‎.backup (با یا بدون readers.json)، دیتابیس خام ‎.db
+(پشتیبان روزانه‌ی Volume و before-vN) و دیتابیس نسخه‌ی ۰ (پیش از Migration).
 بازکردن دستی:  python sarfix_backup.py <فایل> <پوشه>   (همان متغیر محیطی لازم است)"""
 import asyncio
 import io
@@ -24,6 +26,7 @@ import sarfix_migrations as migrations
 
 log = logging.getLogger("sarfix.backup")
 DB_NAME = "sarfix.db"
+SQLITE_HEADER = b"SQLite format 3\x00"
 SEND_LIMIT = 49 * 1024 ** 2  # سقف ارسال فایل با Bot API
 GET_LIMIT = 20 * 1024 ** 2   # سقف دریافت فایل با Bot API
 
@@ -41,6 +44,10 @@ def pack(db_path):
 
 def decrypt(data, directory):
     """فایل‌های شناخته‌شده را در پوشه می‌نویسد؛ مسیرهای داخل آرشیو نادیده گرفته می‌شوند."""
+    if bytes(data[:16]) == SQLITE_HEADER:  # کپی خام از Volume
+        with open(os.path.join(directory, DB_NAME), "wb") as f:
+            f.write(data)
+        return {DB_NAME: bytes(data)}
     try:
         raw = config.fernet.decrypt(bytes(data))
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tar:
@@ -66,9 +73,11 @@ def open_copy(data, directory):
         try:
             healthy = check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             version = check.execute("PRAGMA user_version").fetchone()[0]
+            # نسخه‌ی ۰ همان ربات اولیه است (quota/links/reports)؛ دیتابیس بی‌ربط رد می‌شود
+            ours = check.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'links'").fetchone()
         finally:
             check.close()
-        if not healthy or not 1 <= version <= len(migrations.MIGRATIONS):
+        if not healthy or not ours or not 0 <= version <= len(migrations.MIGRATIONS):
             raise core.UserError("دیتابیس پشتیبان خراب است یا از نسخه‌ی تازه‌تری آمده.")
         return platform.Platform(path), files
     except (sqlite3.Error, ValueError, RuntimeError):
@@ -84,7 +93,7 @@ def inspect(data):
             last = copy.one("SELECT MAX(created_at) FROM audit")[0]
         finally:
             copy.db.close()
-    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(last)) if last else "—"
+    when = core.jalali_time(last) if last else "—"
     return f"آخرین رویداد ثبت‌شده: {when}\nکاربران: {users} · ربات‌ها: {bots} · ردیف دفترکل: {rows}"
 
 
@@ -141,6 +150,8 @@ def settle(b):
         b.app_core.fail_link(job["link_id"])
     b.STORE.db.execute("UPDATE deliveries SET status = 'cancelled' WHERE status IN ('pending','sending')")
     b.STORE.recover(b.CFG.files_dir)
+    import sarfix_phone
+    sarfix_phone.encrypt_legacy()
 
 
 # ---------------- تلگرام ----------------
@@ -148,7 +159,7 @@ async def on_file(update, ctx):
     """فایلی که مالک برای بازیابی فرستاده: بررسی و درخواست تأیید."""
     document = update.message.document
     if not document:
-        raise core.UserError("فایل ‎.backup را به‌صورت «فایل» بفرست.")
+        raise core.UserError("فایل ‎.backup یا ‎.db را به‌صورت «فایل» بفرست.")
     if (document.file_size or 0) > GET_LIMIT:
         raise core.UserError("ربات فایل بزرگ‌تر از ۲۰ مگابایت را نمی‌گیرد؛ راهنمای بازیابی دستی در README است.")
     data = bytes(await (await ctx.bot.get_file(document.file_id)).download_as_bytearray())

@@ -7,6 +7,7 @@ from telegram.error import TelegramError
 
 import sarfix_config as config
 import sarfix_bots as b
+import sarfix_format as formatting
 import sarfix_core as core
 import sarfix_texts as tx
 from sarfix_users import show
@@ -188,7 +189,7 @@ async def on_input(update, ctx, ask):
         b.STORE.own_bot(bot_id, uid)
         text = message.text.strip()
         if ask[0] == "bot_welcome":
-            b.STORE.set_bot(bot_id, uid, "welcome", text[:1000])
+            b.STORE.set_bot(bot_id, uid, "welcome", formatting.capture(message.text, message.entities)[:1000])
             done = "bots.welcome_saved"
         elif ask[0] == "bot_name":
             await rename(bot_id, text)

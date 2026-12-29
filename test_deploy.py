@@ -48,7 +48,7 @@ class Environment(unittest.TestCase):
             old.db.close()
         with open(path, "rb") as f:
             before = f.read()
-        self.assertEqual(deploy.dry_run(path), (8, 13))
+        self.assertEqual(deploy.dry_run(path), (8, 14))
         with open(path, "rb") as f:
             self.assertEqual(f.read(), before)
         self.assertEqual(os.listdir(folder), ["sarfix.db"])

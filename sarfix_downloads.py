@@ -189,6 +189,10 @@ async def finish_ok(job_id, row, url):
     sent = await say(job_id, ready_text(row, url), Markup([
         [Btn(tx.t("btn.details"), callback_data=f"dl:j:{job_id}"),
          Btn(tx.t("btn.report"), callback_data=f"rep:{row['id']}")]]))
+    if sent:
+        import sarfix_flows as flows
+        job = b.STORE.job(job_id)
+        await flows.start("after_link", job["bot_id"], job["user_id"])
     log.info("speed stage=link_message job=%s link=%s status=%s seconds=%.2f", job_id, row["id"],
              "ok" if sent else "failed", time.monotonic() - started)
     job = b.STORE.job(job_id)
@@ -278,7 +282,7 @@ def job_lines(job):
     lines = []
     if job["filename"]:
         lines.append(f"فایل: {job['filename']} · {core.human_bytes(job['bytes'])}")
-    stamp = lambda t: time.strftime("%m-%d %H:%M", time.gmtime(t)) + " UTC"
+    stamp = core.jalali_time
     lines.append(f"ثبت: {stamp(job['created_at'])}")
     if job["finished_at"]:
         lines.append(f"پایان: {stamp(job['finished_at'])}")

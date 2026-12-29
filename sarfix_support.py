@@ -65,8 +65,8 @@ def thread(t, staff, page):
     for m in rows:
         who = "🔒 یادداشت داخلی" if m["internal"] else "پشتیبانی" if m["staff"] else ("کاربر" if staff else "تو")
         extra = f" [{MEDIA[m['media_type']]}]" if m["media_type"] else ""
-        stamp = time.strftime("%m-%d %H:%M", time.gmtime(m["created_at"]))
-        lines.append(f"— {who} · {stamp} UTC{extra}\n{m['text'][:450]}")
+        stamp = core.jalali_time(m["created_at"])
+        lines.append(f"— {who} · {stamp}{extra}\n{m['text'][:450]}")
         if m["media_type"]:
             files.append(m["id"])
     older = []

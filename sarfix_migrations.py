@@ -226,7 +226,21 @@ DROP TABLE IF EXISTS reader_flood;
 DROP TABLE IF EXISTS readers;
 """
 
-MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13]
+# زمان اولین /start؛ کاربران فعلی «قبلاً شروع‌کرده» حساب می‌شوند. فقط ستون‌های تازه.
+V14 = """
+ALTER TABLE users ADD COLUMN started_at INTEGER;
+ALTER TABLE users ADD COLUMN greeted_at INTEGER;
+ALTER TABLE users ADD COLUMN phone_enc TEXT;
+ALTER TABLE users ADD COLUMN consent_at INTEGER;
+ALTER TABLE users ADD COLUMN ads_off INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN gone_at INTEGER;
+ALTER TABLE deliveries ADD COLUMN sent_at INTEGER;
+CREATE TABLE join_stats (chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, asked_at INTEGER NOT NULL,
+  joined_at INTEGER, PRIMARY KEY (chat_id, user_id));
+UPDATE users SET started_at = created_at, greeted_at = created_at;
+"""
+
+MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14]
 
 
 def _has_data(db):
