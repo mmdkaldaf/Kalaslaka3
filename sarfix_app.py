@@ -351,9 +351,11 @@ async def cleanup_loop():
 
 
 def make_web_app():
-    web_app = web.Application()
+    import sarfix_miniapp as miniapp  # از sarfix_bots می‌خواند که خودش این ماژول را می‌خواهد
+    web_app = web.Application(client_max_size=miniapp.MAX_UPLOAD + 65536)
     web_app.router.add_get("/d/{token}", handle_dl)
     web_app.router.add_get("/", health)
+    miniapp.setup(web_app)
     return web_app
 
 

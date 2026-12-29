@@ -1152,16 +1152,9 @@ class Platform(core.Store):
             return f"SELECT DISTINCT s.bot_id, s.user_id {live} AND p.code = ?", (now, arg)
         raise core.UserError("مقصد: all | bot:ID | owners | agents | subscribers | plan:CODE")
 
-    # لغوکنندگان تبلیغ (در هر رباتی) و کسانی که این ربات را بلاک کرده‌اند کنار گذاشته می‌شوند
-    _WANTED = ("FROM t WHERE NOT EXISTS (SELECT 1 FROM users WHERE users.user_id = t.u AND users.ads_off = 1) "
-               "AND NOT EXISTS (SELECT 1 FROM users WHERE users.bot_id = t.b AND users.user_id = t.u "
+    # کسانی که این ربات را بلاک کرده‌اند کنار گذاشته می‌شوند
+    _WANTED = ("FROM t WHERE NOT EXISTS (SELECT 1 FROM users WHERE users.bot_id = t.b AND users.user_id = t.u "
                "AND users.gone_at IS NOT NULL)")
-
-    def set_ads(self, user_id, wanted):
-        self.db.execute("UPDATE users SET ads_off = ? WHERE user_id = ?", (int(not wanted), user_id))
-
-    def ads_off(self, user_id):
-        return bool(self.one("SELECT 1 FROM users WHERE user_id = ? AND ads_off = 1", user_id))
 
     def ads_today(self, user_id):
         return self.one("SELECT COUNT(*) c FROM deliveries WHERE user_id = ? AND sent_at > ?",
