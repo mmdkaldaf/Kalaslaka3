@@ -888,7 +888,7 @@ def add_handlers(application, bot_id):
                         (r"^fin:", finance.on_finance), (r"^rc:(ok|no|nr|why|back|stop):\d+$", finance.on_receipt_decision),
                         (r"^g:", growth.on_user), (r"^gr:", growth.on_admin), (r"^p:", panel.on_panel),
                         (r"^plans$", plans_cmd), (r"^tk:", support.on_user), (r"^ta:", support.on_staff),
-                        (r"^bc:", broadcast.on_broadcast), (r"^go:", broadcast.on_go), (r"^ads:(on|off)$", broadcast.on_ads), (r"^join:check$", join.on_check),
+                        (r"^bc:", broadcast.on_broadcast), (r"^go:", broadcast.on_go), (r"^join:check$", join.on_check),
                         (r"^jn:", join.on_panel), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),
                         (r"^rep:", on_report), (r"^dl:", downloads.on_download), (r"^(mb|tog):", mine.on_button),
                         (r"^acc:", users.on_account), (r"^adm:", users.on_admin), (r"^ed:", editor.on_editor),

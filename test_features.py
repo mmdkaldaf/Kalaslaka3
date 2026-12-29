@@ -413,20 +413,17 @@ class AdLimits(Flow):
         return bid, n, [p for _, m, p in base.FakeTelegram.calls[before:] if m == "sendMessage"
                         and p.get("text") == "تبلیغ"]
 
-    async def test_opt_out_button_and_daily_cap(self):
+    async def test_no_opt_out_button_and_daily_cap(self):
         for uid in (5, 6):
             await self.say(self.mother, uid, "/start")
         _, n, sent = await self.broadcast_to_all()
         self.assertEqual((n, len(sent)), (2, 2))
-        self.assertIn("ads:off", str(sent[0]))
-        await self.tap(self.mother, 5, tx.t("btn.ads_off"), "ads:off")
-        self.assertIn("ads:on", str(base.FakeTelegram.calls[-1]))
+        self.assertNotIn("reply_markup", sent[0])  # زیر پیام همگانی دکمه‌ی لغو تبلیغ نیست
         self.s.set_setting("ads_per_day", "1", 1)
         bid, n, sent = await self.broadcast_to_all()
-        self.assertEqual((n, len(sent)), (1, 0))  # ۵ لغو کرده، ۶ به سقف رسیده
-        self.assertEqual(self.s.broadcast_counts(bid), {"cancelled": 1})
+        self.assertEqual((n, len(sent)), (2, 0))  # هر دو به سقف روزانه رسیده‌اند
+        self.assertEqual(self.s.broadcast_counts(bid), {"cancelled": 2})
         self.s.set_setting("ads_per_day", "0", 1)
-        await self.tap(self.mother, 5, tx.t("btn.ads_on"), "ads:on")
         self.assertEqual(len((await self.broadcast_to_all())[2]), 2)
 
     async def test_blocked_bot_is_dropped_until_user_returns(self):

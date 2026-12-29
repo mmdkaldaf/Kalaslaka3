@@ -97,7 +97,7 @@ async def prompt(update, rows):
 async def gate(update, ctx):
     """پس از تأیید شماره: کاربری که عضو نیست فقط درخواست عضویت می‌گیرد."""
     user, q = update.effective_user, update.callback_query
-    if q and (q.data == "join:check" or (q.data or "").startswith("ads:")):
+    if q and q.data == "join:check":
         return
     if not user or exempt(user.id):
         return

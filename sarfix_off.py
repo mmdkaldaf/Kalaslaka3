@@ -42,8 +42,6 @@ def blocked(update):
     """پیام غیرفعال بودن، یا None."""
     import sarfix_users as users
     q = update.callback_query
-    if q and q.data.startswith("ads:"):  # لغو تبلیغ غیرفعال‌شدنی نیست
-        return None
     # مالک هیچ‌وقت از پنل خودش بیرون نمی‌ماند
     if q and update.effective_user.id == b.config.OWNER_ID and q.data.startswith(users.ADMIN_PREFIXES):
         return None

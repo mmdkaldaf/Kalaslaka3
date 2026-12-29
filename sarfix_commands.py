@@ -2,7 +2,8 @@
 """SARFIX — منوی «/» تلگرام (setMyCommands). کاربر عادی فقط دستورهای خودش را می‌بیند؛ مالک، مدیرها و مالک
 ربات فرزند با scope مخصوص گفت‌وگوی خودشان دستورهای بیشتر. منو فقط نمایش است؛ مجوز در خود هر دستور بررسی می‌شود."""
 import logging
-from telegram import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeChat, BotCommandScopeDefault
+from telegram import (BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeChat, BotCommandScopeDefault,
+                      MenuButtonWebApp, WebAppInfo)
 from telegram.error import TelegramError
 
 import sarfix_bots as b
@@ -95,6 +96,7 @@ def privileged(bot_id):
 
 async def sync(application, bot_id):
     """پیش‌فرض همه و سپس منوی اختصاصی افراد دارای دسترسی."""
+    await sync_menu_button(application, bot_id)
     base = _bot_commands(base_items(bot_id))
     try:
         for scope in (BotCommandScopeDefault(), BotCommandScopeAllPrivateChats()):
@@ -107,6 +109,17 @@ async def sync(application, bot_id):
         return
     for uid in privileged(bot_id):
         await sync_chat(application, bot_id, uid)
+
+
+async def sync_menu_button(application, bot_id):
+    """دکمه‌ی کنار کادر پیام، مینی‌اپ را باز می‌کند (فقط با آدرس https)."""
+    import sarfix_miniapp as miniapp
+    address = miniapp.url(bot_id)
+    if address:
+        try:
+            await application.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("برنامه", WebAppInfo(address)))
+        except TelegramError as e:
+            log.warning("mini app button not set: %s", type(e).__name__)
 
 
 async def sync_all():

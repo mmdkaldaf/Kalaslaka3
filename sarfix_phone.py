@@ -71,8 +71,6 @@ async def gate(update, ctx):
     """پیش از همه‌ی Handlerها: کاربرِ تأییدنشده فقط درخواست شماره می‌گیرد."""
     user = update.effective_user
     q = update.callback_query
-    if q and (q.data or "").startswith("ads:"):  # لغو تبلیغ منتظر تأیید شماره نمی‌ماند
-        return
     if not user or not required():
         return
     bot_id, uid = b.tenant(ctx), user.id

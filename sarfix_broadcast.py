@@ -42,30 +42,10 @@ def target_title(target):
 
 
 def keyboard(text, target):
-    """target: آدرس اینترنتی، یا یکی از مقصدهای INTERNAL."""
-    rows = []
-    if text:
-        rows.append([Btn(text, url=target) if re.fullmatch(URL, target) else Btn(text, callback_data=f"go:{target}")])
-    rows.append([Btn(tx.t("btn.ads_off"), callback_data="ads:off")])  # زیر هر پیام تبلیغی
-    return Markup(rows)
-
-
-async def on_ads(update, ctx):
-    """لغو یا ازسرگیری تبلیغ؛ عمداً بدون هیچ شرطی کار می‌کند و خود پیام پاک نمی‌شود."""
-    q = update.callback_query
-    wanted = q.data == "ads:on"
-    bot_id, uid = b.tenant(ctx), update.effective_user.id
-    b.STORE.seen(bot_id, uid)
-    b.STORE.set_ads(uid, wanted)
-    await q.answer(tx.t("notice.ads_on" if wanted else "notice.ads_off")[:200], show_alert=True)
-    old = q.message.reply_markup.inline_keyboard if getattr(q.message, "reply_markup", None) else ()
-    swap = Btn(tx.t("btn.ads_off" if wanted else "btn.ads_on"), callback_data="ads:off" if wanted else "ads:on")
-    rows = [[swap if x.callback_data == q.data else x for x in row] for row in old]
-    if rows:
-        try:
-            await q.edit_message_reply_markup(Markup(rows))
-        except TelegramError:
-            pass
+    """target: آدرس اینترنتی، یا یکی از مقصدهای INTERNAL. پیام بدون دکمه، صفحه‌کلیدی ندارد."""
+    if not text:
+        return None
+    return Markup([[Btn(text, url=target) if re.fullmatch(URL, target) else Btn(text, callback_data=f"go:{target}")]])
 
 
 async def on_go(update, ctx):
@@ -330,8 +310,6 @@ async def send_one(application, row):
 def skip_reason(row):
     """دلیل نفرستادن در لحظه‌ی ارسال (وضعیت کاربر پس از ساخت صف عوض شده)."""
     cap = int(b.STORE.setting("ads_per_day"))
-    if b.STORE.ads_off(row["user_id"]):
-        return "تبلیغ را لغو کرده"
     if cap and b.STORE.ads_today(row["user_id"]) >= cap:
         return "سقف تبلیغ روزانه"
     return None
