@@ -14,6 +14,9 @@ from sarfix_search import normalize
 log = logging.getLogger("sarfix.colors")
 STYLES = {"primary": "🔵 آبی", "success": "🟢 سبز", "danger": "🔴 قرمز", "": "⚪️ پیش‌فرض"}
 PREFIX = "color:"
+AUTO = "colorauto"  # رنگ‌آمیزی خودکار روشن است
+RED_WORDS = {"لغو", "رد", "انصراف", "توقف", "باطل", "خاموش"}
+GREEN_WORDS = {"خرید", "تایید", "پرداخت", "ذخیره", "شارژ", "تمدید", "بله"}
 OFF = "off:"  # دکمه‌ی غیرفعال؛ مقدار = پیام اختصاصی یا خالی (پیام پیش‌فرض)
 
 
@@ -21,10 +24,34 @@ def of(target):
     return b.STORE.ui_text(PREFIX + target) or ""
 
 
+def auto_on():
+    return b.STORE.ui_text(AUTO) == "1"
+
+
+def set_auto(actor, on):
+    """رنگ‌های دستی دست نمی‌خورند؛ پس خاموش‌کردن دقیقاً وضعیت قبل را برمی‌گرداند."""
+    b.STORE.set_ui_text(AUTO, "1" if on else None, actor)
+    b.STORE.audit(actor, "color_auto", "on" if on else "off")
+
+
+def auto_style(label):
+    """لغو و حذف قرمز، خرید و تأیید سبز، بقیه (رفتن به صفحه‌ها) آبی."""
+    if label.strip() in ("⬆️", "⬇️"):
+        return ""
+    words = set(normalize(label).split())
+    if (words & RED_WORDS or any(w.startswith(("حذف", "مسدود", "غیرفعال")) for w in words) and "رفع" not in words
+            or any(mark in label for mark in "❌✖🗑⏹🚫")):
+        return "danger"
+    if words & GREEN_WORDS or any(mark in label for mark in "✅➕"):
+        return "success"
+    return "primary"
+
+
 def choose(actor, target, style):
     if style not in STYLES:
         raise ValueError("style")
-    b.STORE.set_ui_text(PREFIX + target, style or None, actor)
+    # با رنگ‌آمیزی خودکار، «پیش‌فرض» هم انتخابی است که باید بماند
+    b.STORE.set_ui_text(PREFIX + target, style if style or auto_on() else None, actor)
     b.STORE.audit(actor, "button_color", f"{target} {style or 'default'}")
 
 
@@ -67,8 +94,13 @@ def matcher(prefix=PREFIX):
 
 def paint(markup):
     """کیبورد رنگ‌شده (dict)، یا همان ورودی اگر رنگ یا دکمه‌ی غیرفعالی نیست."""
-    style_of, off_of = matcher(), matcher(OFF)
-    if not (style_of or off_of) or not hasattr(markup, "to_dict"):
+    manual, off_of, auto = matcher(), matcher(OFF), auto_on()
+
+    def style_of(text):
+        found = manual(text) if manual else None
+        return auto_style(text) if found is None and auto else found
+
+    if not (manual or off_of or auto) or not hasattr(markup, "to_dict"):
         return markup
     data = markup.to_dict()
     for row in data.get("inline_keyboard") or data.get("keyboard") or []:
@@ -76,7 +108,7 @@ def paint(markup):
             if not isinstance(button, dict):
                 continue
             label = button.get("text", "")
-            if style_of and (style := style_of(label)):
+            if style := style_of(label):
                 button["style"] = style
             # دکمه‌ی لینک‌دارِ غیرفعال نباید باز شود؛ فشردنش پیام غیرفعال بودن می‌دهد
             if off_of and off_of(label) is not None:

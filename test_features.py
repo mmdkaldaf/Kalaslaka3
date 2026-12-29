@@ -176,7 +176,30 @@ class Commands(Flow):
         self.assertEqual(cmds.removed(), set())
 
 
-for _cls in (Flow, DisabledButtons, Commands):
+class AutoColor(Flow):
+    def styles(self, *labels):
+        painted = colors.paint(Markup([[Btn(label, callback_data="x")] for label in labels]))
+        if not isinstance(painted, dict):
+            return [""] * len(labels)
+        return [row[0].get("style", "") for row in painted["inline_keyboard"]]
+
+    async def test_preview_apply_and_undo(self):
+        owner = config.OWNER_ID
+        labels = ("✖️ لغو", "بله، حذف شود", "✅ تأیید و پرداخت از کیف پول", "➕ شارژ کیف پول", "↩️ بازگشت",
+                  "💰 کیف پول", "📦 اشتراک من")
+        colors.choose(owner, "=اشتراک من", "danger")
+        before = self.styles(*labels)
+        preview, _ = await self.press(self.mother, owner, "ed:au")
+        self.assertIn("پیش‌نمایش", preview)
+        self.assertEqual(self.styles(*labels), before)  # پیش‌نمایش چیزی را عوض نمی‌کند
+        await self.press(self.mother, owner, "ed:auy")
+        self.assertEqual(self.styles(*labels),
+                         ["danger", "danger", "success", "success", "primary", "primary", "danger"])
+        await self.press(self.mother, owner, "ed:aun")
+        self.assertEqual(self.styles(*labels), before)
+
+
+for _cls in (Flow, DisabledButtons, Commands, AutoColor):
     for _name in [n for n in dir(ui.UiFlow) if n.startswith("test_")]:
         setattr(_cls, _name, None)
 

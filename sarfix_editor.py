@@ -43,7 +43,7 @@ def home_view():
     buttons = [Btn(title, callback_data=f"ed:g:{i}:0") for i, title in enumerate(tx.GROUPS.values())]
     buttons = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     buttons += [[Btn("🧩 ترتیب و نمایش دکمه‌ها", callback_data="ed:m")],
-                [Btn("🎨 رنگ دکمه‌ها", callback_data="ed:cl")],
+                [Btn("🎨 رنگ دکمه‌ها", callback_data="ed:cl"), Btn("🪄 رنگ‌آمیزی خودکار", callback_data="ed:au")],
                 [Btn("⛔️ دکمه‌های غیرفعال", callback_data="ed:ol")],
                 [Btn("⌨️ دستورهای منوی /", callback_data="ed:cm")], back("adm:home")]
     return ("✏️ متن‌ها و دکمه‌ها\nیک دسته را انتخاب کن. موردهای تغییرکرده با ✳️ نشان داده می‌شوند.\n"
@@ -129,6 +129,28 @@ def colors_view():
     buttons += [[Btn("🎯 انتخاب دکمه با نوشتن اسمش", callback_data="ed:cn")], back("ed:home")]
     return ("🎨 رنگ دکمه‌ها\nدکمه‌های منو و صفحه‌ها را از دسته‌ی خودشان هم می‌توانی رنگ کنی. هر دکمه‌ی دیگری را با "
             "نوشتن اسمش انتخاب کن.\nنسخه‌های قدیمی تلگرام رنگ را نشان نمی‌دهند."), buttons
+
+
+AUTO_SAMPLES = (("btn.pay", "btn.topup"), ("✅ تأیید", "❌ رد"), ("btn.cancel_input", "btn.delete_link"),
+                ("btn.plans", "menu.wallet"), ("btn.back", "btn.main_menu"))
+
+
+def auto_view():
+    """نمونه‌ها با رنگی که پس از اعمال خواهند داشت (رنگ دستی مقدم است)."""
+    manual, on = colors.matcher(), colors.auto_on()
+
+    def sample(item):
+        label = tx.fill(tx.t(item) if item in tx.TEXTS else item, SAMPLES)
+        style = manual(label) if manual else None
+        style = colors.auto_style(label) if style is None else style
+        return Btn(label[:60], callback_data="ed:noop", api_kwargs={"style": style} if style else None)
+
+    buttons = [[sample(item) for item in row] for row in AUTO_SAMPLES]
+    action = Btn("↩️ برگشت به رنگ‌های قبلی", callback_data="ed:aun") if on else \
+        Btn("✅ اعمال روی همه‌ی دکمه‌ها", callback_data="ed:auy")
+    return (f"🪄 رنگ‌آمیزی خودکار — {'روشن' if on else 'پیش‌نمایش'}\nلغو و حذف 🔴، خرید و تأیید 🟢، بقیه‌ی مسیرها "
+            "🔵. رنگ‌هایی که دستی انتخاب کرده‌ای همان می‌مانند. دکمه‌های زیر نمونه‌اند."), \
+        buttons + [[action], back("ed:home")]
 
 
 def color_view(ctx, target):
@@ -270,6 +292,10 @@ async def on_editor(update, ctx):
             view = key_view(key)
         elif action == "m":
             view = menus_view()
+        elif action in ("au", "auy", "aun"):
+            if action != "au":
+                colors.set_auto(actor, action == "auy")
+            view = auto_view()
         elif action == "cl":
             view = colors_view()
         elif action == "c":
