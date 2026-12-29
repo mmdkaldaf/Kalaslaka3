@@ -4,7 +4,7 @@
 فایل رسانه یک بار از ربات مادر دانلود و روی Volume نگه داشته می‌شود، چون file_id بین ربات‌ها معتبر نیست."""
 import asyncio, os, re, secrets, time
 from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup, InputFile, Update
-from telegram.error import RetryAfter, TelegramError
+from telegram.error import Forbidden, RetryAfter, TelegramError
 
 import sarfix_config as config
 import sarfix_bots as b
@@ -43,11 +43,29 @@ def target_title(target):
 
 def keyboard(text, target):
     """target: آدرس اینترنتی، یا یکی از مقصدهای INTERNAL."""
-    if not text:
-        return None
-    if re.fullmatch(URL, target):
-        return Markup([[Btn(text, url=target)]])
-    return Markup([[Btn(text, callback_data=f"go:{target}")]])
+    rows = []
+    if text:
+        rows.append([Btn(text, url=target) if re.fullmatch(URL, target) else Btn(text, callback_data=f"go:{target}")])
+    rows.append([Btn(tx.t("btn.ads_off"), callback_data="ads:off")])  # زیر هر پیام تبلیغی
+    return Markup(rows)
+
+
+async def on_ads(update, ctx):
+    """لغو یا ازسرگیری تبلیغ؛ عمداً بدون هیچ شرطی کار می‌کند و خود پیام پاک نمی‌شود."""
+    q = update.callback_query
+    wanted = q.data == "ads:on"
+    bot_id, uid = b.tenant(ctx), update.effective_user.id
+    b.STORE.seen(bot_id, uid)
+    b.STORE.set_ads(uid, wanted)
+    await q.answer(tx.t("notice.ads_on" if wanted else "notice.ads_off")[:200], show_alert=True)
+    old = q.message.reply_markup.inline_keyboard if getattr(q.message, "reply_markup", None) else ()
+    swap = Btn(tx.t("btn.ads_off" if wanted else "btn.ads_on"), callback_data="ads:off" if wanted else "ads:on")
+    rows = [[swap if x.callback_data == q.data else x for x in row] for row in old]
+    if rows:
+        try:
+            await q.edit_message_reply_markup(Markup(rows))
+        except TelegramError:
+            pass
 
 
 async def on_go(update, ctx):
@@ -309,7 +327,18 @@ async def send_one(application, row):
             b.STORE.db.execute("INSERT OR IGNORE INTO broadcast_files VALUES (?,?,?)", (bid, bot_id, sent.file_id))
 
 
+def skip_reason(row):
+    """دلیل نفرستادن در لحظه‌ی ارسال (وضعیت کاربر پس از ساخت صف عوض شده)."""
+    cap = int(b.STORE.setting("ads_per_day"))
+    if b.STORE.ads_off(row["user_id"]):
+        return "تبلیغ را لغو کرده"
+    if cap and b.STORE.ads_today(row["user_id"]) >= cap:
+        return "سقف تبلیغ روزانه"
+    return None
+
+
 async def send_due(limit=20):
+    gap = 1 / int(b.STORE.setting("broadcast_rate"))
     for row in b.STORE.due_deliveries(limit):
         # توقف ممکن است وسط همین دسته زده شده باشد
         if not b.STORE.one("SELECT 1 FROM deliveries WHERE broadcast_id = ? AND bot_id = ? AND user_id = ? "
@@ -319,6 +348,10 @@ async def send_due(limit=20):
         if not application or b.STORE.is_blocked(row["bot_id"], row["user_id"]):
             b.STORE.mark_delivery(row, "failed", "ربات خاموش" if not application else "کاربر مسدود")
             continue
+        reason = skip_reason(row)
+        if reason:
+            b.STORE.mark_delivery(row, "cancelled", reason)
+            continue
         b.STORE.mark_delivery(row, "sending")
         try:
             await send_one(application, row)
@@ -326,10 +359,14 @@ async def send_due(limit=20):
             b.STORE.mark_delivery(row, "pending")
             await asyncio.sleep(float(getattr(e.retry_after, "total_seconds", lambda: e.retry_after)()))
             return
+        except Forbidden:  # ربات را بلاک کرده یا حسابش حذف شده
+            b.STORE.mark_delivery(row, "failed", "ربات را بلاک کرده")
+            b.STORE.mark_gone(row["bot_id"], row["user_id"])
         except (TelegramError, OSError) as e:
             b.STORE.mark_delivery(row, "failed", type(e).__name__)
         else:
             b.STORE.mark_delivery(row, "sent")
+        await asyncio.sleep(gap)
     for r in b.STORE.finished_broadcasts():
         if os.path.exists(media_path(r["id"])):
             os.remove(media_path(r["id"]))

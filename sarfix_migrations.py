@@ -232,6 +232,9 @@ ALTER TABLE users ADD COLUMN started_at INTEGER;
 ALTER TABLE users ADD COLUMN greeted_at INTEGER;
 ALTER TABLE users ADD COLUMN phone_enc TEXT;
 ALTER TABLE users ADD COLUMN consent_at INTEGER;
+ALTER TABLE users ADD COLUMN ads_off INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN gone_at INTEGER;
+ALTER TABLE deliveries ADD COLUMN sent_at INTEGER;
 UPDATE users SET started_at = created_at, greeted_at = created_at;
 """
 

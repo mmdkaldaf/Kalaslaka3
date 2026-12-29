@@ -3,6 +3,7 @@ import calendar
 import glob
 import io
 import json
+from unittest import mock
 import os
 import sqlite3
 import tarfile
@@ -14,6 +15,7 @@ from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 
 import sarfix_backup as backup
 import sarfix_bots as bots
+from telegram.error import Forbidden, RetryAfter
 import sarfix_broadcast as broadcast
 import sarfix_colors as colors
 import sarfix_commands as cmds
@@ -400,7 +402,64 @@ class InternalButtons(Flow):
                       await self.tap(self.mother, 5, tx.t("menu.wallet"), "go:w:home"))
 
 
-for _cls in (InternalButtons, NewUser, Phone, Flow, DisabledButtons, Commands, AutoColor, Formatting, Stages):
+class AdLimits(Flow):
+    async def broadcast_to_all(self):
+        before = len(base.FakeTelegram.calls)
+        bid, n = self.s.create_broadcast("all", "تبلیغ")
+        await broadcast.send_due()
+        return bid, n, [p for _, m, p in base.FakeTelegram.calls[before:] if m == "sendMessage"
+                        and p.get("text") == "تبلیغ"]
+
+    async def test_opt_out_button_and_daily_cap(self):
+        for uid in (5, 6):
+            await self.say(self.mother, uid, "/start")
+        _, n, sent = await self.broadcast_to_all()
+        self.assertEqual((n, len(sent)), (2, 2))
+        self.assertIn("ads:off", str(sent[0]))
+        await self.tap(self.mother, 5, tx.t("btn.ads_off"), "ads:off")
+        self.assertIn("ads:on", str(base.FakeTelegram.calls[-1]))
+        self.s.set_setting("ads_per_day", "1", 1)
+        bid, n, sent = await self.broadcast_to_all()
+        self.assertEqual((n, len(sent)), (1, 0))  # ۵ لغو کرده، ۶ به سقف رسیده
+        self.assertEqual(self.s.broadcast_counts(bid), {"cancelled": 1})
+        self.s.set_setting("ads_per_day", "0", 1)
+        await self.tap(self.mother, 5, tx.t("btn.ads_on"), "ads:on")
+        self.assertEqual(len((await self.broadcast_to_all())[2]), 2)
+
+    async def test_blocked_bot_is_dropped_until_user_returns(self):
+        await self.say(self.mother, 5, "/start")
+
+        async def forbidden(*args, **kwargs):
+            raise Forbidden("bot was blocked by the user")
+
+        with mock.patch.object(broadcast, "send_one", forbidden):
+            bid, n = self.s.create_broadcast("all", "x")
+            self.s.create_broadcast("all", "y")
+            await broadcast.send_due()
+        self.assertTrue(self.s.user(0, 5)["gone_at"])
+        self.assertEqual(self.s.audience_size("all"), 0)
+        self.assertEqual(self.s.due_deliveries(), [])
+        await self.say(self.mother, 5, "/start")
+        self.assertEqual(self.s.audience_size("all"), 1)
+
+    async def test_retry_after_is_respected(self):
+        await self.say(self.mother, 5, "/start")
+        slept = []
+
+        async def limited(*args, **kwargs):
+            raise RetryAfter(7)
+
+        async def sleep(seconds):
+            slept.append(seconds)
+
+        self.s.create_broadcast("all", "x")
+        with mock.patch.object(broadcast, "send_one", limited), mock.patch.object(broadcast.asyncio, "sleep", sleep):
+            await broadcast.send_due()
+        self.assertEqual(slept, [7.0])
+        self.assertEqual(len(self.s.due_deliveries()), 1)
+
+
+for _cls in (AdLimits, InternalButtons, NewUser, Phone, Flow, DisabledButtons, Commands, AutoColor, Formatting, Stages):
     for _name in [n for n in dir(ui.UiFlow) if n.startswith("test_")]:
         setattr(_cls, _name, None)
 

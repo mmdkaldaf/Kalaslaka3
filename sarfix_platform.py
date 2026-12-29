@@ -110,7 +110,7 @@ class Platform(core.Store):
 
     # ---------- حساب کاربر ----------
     def touch(self, bot_id, user_id, first_name, username):
-        self.db.execute("UPDATE users SET first_name = ?, username = ?, last_seen = ? "
+        self.db.execute("UPDATE users SET first_name = ?, username = ?, last_seen = ?, gone_at = NULL "
                         "WHERE bot_id = ? AND user_id = ?",
                         ((first_name or "")[:64], username, int(time.time()), bot_id, user_id))
 
@@ -1152,7 +1152,28 @@ class Platform(core.Store):
             return f"SELECT DISTINCT s.bot_id, s.user_id {live} AND p.code = ?", (now, arg)
         raise core.UserError("مقصد: all | bot:ID | owners | agents | subscribers | plan:CODE")
 
-    _WANTED = "FROM t"
+    # لغوکنندگان تبلیغ (در هر رباتی) و کسانی که این ربات را بلاک کرده‌اند کنار گذاشته می‌شوند
+    _WANTED = ("FROM t WHERE NOT EXISTS (SELECT 1 FROM users WHERE users.user_id = t.u AND users.ads_off = 1) "
+               "AND NOT EXISTS (SELECT 1 FROM users WHERE users.bot_id = t.b AND users.user_id = t.u "
+               "AND users.gone_at IS NOT NULL)")
+
+    def set_ads(self, user_id, wanted):
+        self.db.execute("UPDATE users SET ads_off = ? WHERE user_id = ?", (int(not wanted), user_id))
+
+    def ads_off(self, user_id):
+        return bool(self.one("SELECT 1 FROM users WHERE user_id = ? AND ads_off = 1", user_id))
+
+    def ads_today(self, user_id):
+        return self.one("SELECT COUNT(*) c FROM deliveries WHERE user_id = ? AND sent_at > ?",
+                        user_id, int(time.time()) - 86400)["c"]
+
+    def mark_gone(self, bot_id, user_id):
+        """کاربر ربات را بلاک کرده؛ داده‌هایش می‌ماند ولی دیگر چیزی در صفش نمی‌رود."""
+        with self.tx():
+            self.db.execute("UPDATE users SET gone_at = ? WHERE bot_id = ? AND user_id = ?",
+                            (int(time.time()), bot_id, user_id))
+            self.db.execute("UPDATE deliveries SET status = 'cancelled', error = 'ربات را بلاک کرده' "
+                            "WHERE bot_id = ? AND user_id = ? AND status = 'pending'", (bot_id, user_id))
 
     def audience_size(self, target):
         sql, args = self.audience(target)
@@ -1176,8 +1197,9 @@ class Platform(core.Store):
                       "WHERE d.status = 'pending' AND b.send_at <= ? LIMIT ?", int(time.time()), limit)
 
     def mark_delivery(self, row, status, error=None):
-        self.db.execute("UPDATE deliveries SET status = ?, error = ? WHERE broadcast_id = ? AND bot_id = ? "
-                        "AND user_id = ?", (status, error, row["broadcast_id"], row["bot_id"], row["user_id"]))
+        self.db.execute("UPDATE deliveries SET status = ?, error = ?, sent_at = ? WHERE broadcast_id = ? "
+                        "AND bot_id = ? AND user_id = ?", (status, error, int(time.time()) if status == "sent" else None,
+                                                           row["broadcast_id"], row["bot_id"], row["user_id"]))
 
     def stop_broadcast(self, broadcast_id, actor):
         """ارسال‌نشده‌ها «cancelled» می‌شوند تا کد نسخه‌ی قبل هم آن‌ها را نفرستد."""

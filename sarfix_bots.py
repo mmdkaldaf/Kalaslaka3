@@ -4,7 +4,7 @@ import os, re, time, shutil, sqlite3, asyncio, logging
 from contextlib import asynccontextmanager
 from aiohttp import web
 from telegram import Bot, Update, InlineKeyboardButton as Btn, InlineKeyboardMarkup, ReplyKeyboardMarkup
-from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telethon import TelegramClient
 from telethon.errors import RPCError
 from telethon.sessions import StringSession
@@ -304,7 +304,13 @@ async def notify(bot_id, user_id, text, **kwargs):
     application = CHILDREN.get(bot_id)
     if application:
         try:
-            await application.bot.send_message(user_id, text, **kwargs)
+            try:
+                await application.bot.send_message(user_id, text, **kwargs)
+            except RetryAfter as e:  # محدودیت تلگرام رعایت و یک بار دوباره فرستاده می‌شود
+                await asyncio.sleep(float(getattr(e.retry_after, "total_seconds", lambda: e.retry_after)()))
+                await application.bot.send_message(user_id, text, **kwargs)
+        except Forbidden:
+            STORE.mark_gone(bot_id, user_id)
         except TelegramError as e:
             log.warning("message to %s via bot %s failed: %s: %s", user_id, bot_id, type(e).__name__, e)
 
@@ -873,7 +879,7 @@ def add_handlers(application, bot_id):
                         (r"^fin:", finance.on_finance), (r"^rc:(ok|no|nr|why|back|stop):\d+$", finance.on_receipt_decision),
                         (r"^g:", growth.on_user), (r"^gr:", growth.on_admin), (r"^p:", panel.on_panel),
                         (r"^plans$", plans_cmd), (r"^tk:", support.on_user), (r"^ta:", support.on_staff),
-                        (r"^bc:", broadcast.on_broadcast), (r"^go:", broadcast.on_go), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),
+                        (r"^bc:", broadcast.on_broadcast), (r"^go:", broadcast.on_go), (r"^ads:(on|off)$", broadcast.on_ads), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),
                         (r"^rep:", on_report), (r"^dl:", downloads.on_download), (r"^(mb|tog):", mine.on_button),
                         (r"^acc:", users.on_account), (r"^adm:", users.on_admin), (r"^ed:", editor.on_editor),
                         (r"^tut:", tutorial.on_tutorial), (r"^fl:", flows.on_button), (r"^(home$|m:)", tutorial.on_home)):
