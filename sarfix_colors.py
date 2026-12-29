@@ -8,6 +8,7 @@ import re
 from telegram.ext import BaseRateLimiter
 
 import sarfix_bots as b
+import sarfix_format as formatting
 import sarfix_texts as tx
 from sarfix_search import normalize
 
@@ -128,6 +129,7 @@ class Painter(BaseRateLimiter):
         pass
 
     async def process_request(self, callback, args, kwargs, endpoint, data, rate_limit_args):
+        formatting.apply(data)
         if data.get("reply_markup") is not None:
             try:
                 data["reply_markup"] = paint(data["reply_markup"])

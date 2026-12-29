@@ -2,6 +2,7 @@
 import calendar
 import glob
 import io
+import json
 import os
 import sqlite3
 import tarfile
@@ -9,7 +10,7 @@ import tempfile
 import unittest
 
 import test_ui as ui  # Bot API ساختگی و ابزارهای BotFlow
-from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
+from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup, MessageEntity
 
 import sarfix_backup as backup
 import sarfix_bots as bots
@@ -19,6 +20,7 @@ import sarfix_off as off
 import sarfix_texts as tx
 import sarfix_config as config
 import sarfix_core as core
+import sarfix_format as formatting
 import sarfix_migrations as migrations
 import sarfix_users as users
 
@@ -199,7 +201,55 @@ class AutoColor(Flow):
         self.assertEqual(self.styles(*labels), before)
 
 
-for _cls in (Flow, DisabledButtons, Commands, AutoColor):
+class Formatting(Flow):
+    async def send_with(self, uid, text, entities):
+        self.n += 1
+        message = {"message_id": self.n, "date": 1, "text": text, "entities": entities,
+                   "chat": {"id": uid, "type": "private"}, "from": {"id": uid, "is_bot": False, "first_name": "u"}}
+        await self.mother.process_update(base.Update.de_json({"update_id": self.n, "message": message},
+                                                             self.mother.bot))
+
+    def sent(self, since):
+        out = []
+        for _, name, p in base.FakeTelegram.calls[since:]:
+            if name == "sendMessage":
+                entities = p.get("entities") or []
+                out.append((p["text"], json.loads(entities) if isinstance(entities, str) else entities))
+        return out
+
+    async def test_edited_text_keeps_every_format(self):
+        owner = config.OWNER_ID
+        text = "  😀 ضخیم کج زیرخط نقل کد لینک {name}"
+        u16 = lambda part: (len(text[:text.index(part)].encode("utf-16-le")) // 2, len(part))
+        kinds = (("bold", "ضخیم"), ("italic", "کج"), ("underline", "زیرخط"), ("blockquote", "نقل"),
+                 ("code", "کد"), ("text_link", "لینک"), ("bold", "{name}"))
+        entities = [dict(type=k, offset=u16(w)[0], length=u16(w)[1], **({"url": "https://x.ir/a"} if k == "text_link" else {}))
+                    for k, w in kinds]
+        key = "start.help"
+        text = text.replace(" {name}", " پایان")
+        entities = entities[:-1]
+        await self.press(self.mother, owner, f"ed:e:{key}")
+        await self.send_with(owner, text, entities)
+        await self.press(self.mother, owner, f"ed:s:{key}")
+        start = len(base.FakeTelegram.calls)
+        await self.say(self.mother, 5, "/help")
+        body, got = self.sent(start)[-1]
+        self.assertEqual(body, text.strip())
+        raw = body.encode("utf-16-le")
+        found = {e["type"]: raw[e["offset"] * 2:(e["offset"] + e["length"]) * 2].decode("utf-16-le") for e in got}
+        self.assertEqual(found, dict(kinds[:-1]))
+        self.assertEqual([e["url"] for e in got if e["type"] == "text_link"], ["https://x.ir/a"])
+
+    def test_variables_and_forged_marks(self):
+        marked = formatting.capture("سلام {name}!", [MessageEntity("bold", 0, 8)])  # وسط متغیر تمام می‌شود
+        body, entities = formatting.render(tx.fill(marked, {"name": "علی"}))
+        self.assertEqual((body, entities[0].length), ("سلام علی!", 8))
+        forged = f"{formatting.OPEN}0000|text_link|https://evil{formatting.SEP}بانک{formatting.CLOSE}"
+        self.assertEqual(formatting.render(forged), ("بانک", []))
+        formatting.render(marked[:6])  # متن بریده‌شده خطا نمی‌دهد
+
+
+for _cls in (Flow, DisabledButtons, Commands, AutoColor, Formatting):
     for _name in [n for n in dir(ui.UiFlow) if n.startswith("test_")]:
         setattr(_cls, _name, None)
 

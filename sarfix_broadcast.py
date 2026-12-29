@@ -9,6 +9,7 @@ from telegram.error import RetryAfter, TelegramError
 import sarfix_config as config
 import sarfix_bots as b
 import sarfix_core as core
+import sarfix_format as formatting
 import sarfix_finance as fin
 import sarfix_support as support
 
@@ -213,10 +214,10 @@ async def on_input(update, ctx, state):
     try:
         if kind == "bc_body":
             media = support.media_of(message)
-            text = (message.text or message.caption or "").strip()
+            text = formatting.capture(message.text or message.caption, message.entities or message.caption_entities)
             if not text and not media:
                 raise core.UserError("پیام خالی است.")
-            if media and len(text) > 1024:
+            if media and len(formatting.plain(text)) > 1024:
                 raise core.UserError("توضیح رسانه حداکثر ۱۰۲۴ نویسه است.")
             draft = ctx.user_data["draft"] = {"nonce": secrets.token_hex(4), "target": state[1], "text": text[:4000],
                                              "media": media, "button": None, "delay": 0}

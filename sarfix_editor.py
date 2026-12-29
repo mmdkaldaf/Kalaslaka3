@@ -8,6 +8,7 @@ import sarfix_colors as colors
 import sarfix_commands as cmds
 import sarfix_core as core
 import sarfix_finance as fin
+import sarfix_format as formatting
 import sarfix_off as off
 import sarfix_texts as tx
 
@@ -94,7 +95,7 @@ def preview(key, value):
     text = tx.fill(value, SAMPLES)
     if key.startswith(("btn.", "menu.")):
         return f"👁 دکمه این‌طور دیده می‌شود:", [[Btn(text[:60] or "…", callback_data="ed:noop")]]
-    return f"👁 پیش‌نمایش (مقدارها نمونه‌اند):\n\n{text}"[:4000], []
+    return f"👁 پیش‌نمایش (مقدارها نمونه‌اند):\n\n{text}", []
 
 
 def menus_view():
@@ -275,7 +276,7 @@ async def on_editor(update, ctx):
             draft = ctx.user_data.pop("draft", None)
             if not draft or draft[0] != key:
                 raise core.UserError("پیش‌نویس پیدا نشد؛ دوباره متن را بفرست.")
-            problem = tx.problem(key, draft[1])
+            problem = tx.problem(key, formatting.plain(draft[1]))
             if problem:
                 raise core.UserError(problem)
             save(actor, key, draft[1])
@@ -375,6 +376,7 @@ async def on_input(update, ctx, state):
     if b.tenant(ctx) != 0 or uid != b.config.OWNER_ID:
         raise core.UserError("مجوز این کار را نداری.")
     value = update.message.text.strip()
+    marked = formatting.capture(update.message.text, update.message.entities)
     if state[0] == "e_off":
         ctx.user_data["off_label"] = value[:60]
         return await show(update, *off_view(ctx, "="))
@@ -382,7 +384,7 @@ async def on_input(update, ctx, state):
         if not 0 < len(value) <= off.MAX_MESSAGE:
             ctx.user_data["ask"] = state
             raise core.UserError(f"پیام باید بین ۱ تا {off.MAX_MESSAGE} حرف باشد. دوباره بفرست.")
-        off.turn(uid, target_of(ctx, key), True, value)
+        off.turn(uid, target_of(ctx, key), True, marked)
         return await show(update, *off_view(ctx, key))
     if state[0] == "e_color":
         ctx.user_data["color_label"] = value[:60]
@@ -391,6 +393,8 @@ async def on_input(update, ctx, state):
     ctx.user_data["ask"] = state  # تا ذخیره یا انصراف، پیام بعدی هم متن تازه است
     if problem:
         raise core.UserError(f"{problem}\nدوباره بفرست.")
+    if not key.startswith(("btn.", "menu.")):  # دکمه قالب نمی‌پذیرد
+        value = marked
     ctx.user_data["draft"] = (key, value)
     text, buttons = preview(key, value)
     await show(update, f"{text}\n\nذخیره شود؟ برای اصلاح، متن دیگری بفرست."[:4000],

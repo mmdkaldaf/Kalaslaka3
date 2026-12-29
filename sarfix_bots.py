@@ -13,6 +13,7 @@ from telegram.ext import (ApplicationBuilder, CommandHandler, MessageHandler, Ca
 
 import sarfix_config as config
 import sarfix_core as core
+import sarfix_format as formatting
 import sarfix_texts as tx
 import sarfix_app as app_core
 import sarfix_deploy as deploy
@@ -520,7 +521,7 @@ async def newbot(update, ctx):
 async def welcome_cmd(update, ctx):
     bot_id, _ = managed_bot(update, ctx)
     skip = 1 if tenant(ctx) else 2
-    parts = update.message.text.split(None, skip)
+    parts = formatting.capture(update.message.text, update.message.entities).split(None, skip)
     STORE.set_bot(bot_id, update.effective_user.id, "welcome", parts[skip][:1000])
     await update.message.reply_text(tx.t("bots.welcome_saved"))
 
