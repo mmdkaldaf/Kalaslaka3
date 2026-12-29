@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """SARFIX — حساب کاربر و پنل کاربران/مدیران/گزارش عملیات. ابزارها و STORE از sarfix_bots گرفته می‌شوند.
 هر دکمه‌ی مدیریتی مجوز را دوباره در سرور بررسی می‌کند؛ داده‌ی Callback قابل اعتماد نیست."""
+import contextvars
 import time
 from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup, KeyboardButton, ReplyKeyboardMarkup
 from telegram.error import BadRequest
@@ -53,6 +54,10 @@ def with_nav(update, buttons):
     return list(buttons) + [extra]
 
 
+# صفحه‌ای که از دکمه‌ی زیر پیام همگانی باز می‌شود در پیام تازه می‌آید تا خود پیام پاک نشود
+FRESH = contextvars.ContextVar("fresh", default=False)
+
+
 async def show(update, text, buttons):
     """دکمه: همان پیام ویرایش می‌شود؛ دستور: پیام تازه."""
     buttons = with_nav(update, buttons)
@@ -61,6 +66,8 @@ async def show(update, text, buttons):
     if not q:
         return await update.effective_message.reply_text(text[:4000], reply_markup=kb)
     await q.answer()
+    if FRESH.get():
+        return await q.message.reply_text(text[:4000], reply_markup=kb)
     try:
         await q.edit_message_text(text[:4000], reply_markup=kb)
     except BadRequest as e:

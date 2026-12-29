@@ -3,7 +3,7 @@
 پیش‌نویس در ctx.user_data است و تا «تأیید و ارسال» چیزی در صف نمی‌رود.
 فایل رسانه یک بار از ربات مادر دانلود و روی Volume نگه داشته می‌شود، چون file_id بین ربات‌ها معتبر نیست."""
 import asyncio, os, re, secrets, time
-from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup, InputFile
+from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup, InputFile, Update
 from telegram.error import RetryAfter, TelegramError
 
 import sarfix_config as config
@@ -12,6 +12,7 @@ import sarfix_core as core
 import sarfix_format as formatting
 import sarfix_finance as fin
 import sarfix_support as support
+import sarfix_texts as tx
 
 show, date, back, nav, ask = fin.show, fin.date, fin.back, fin.nav, fin.ask
 PAGE = fin.PAGE
@@ -20,6 +21,13 @@ TARGETS = {"all": "همه", "active": "فعال (۷ روز)", "inactive": "غی�
            "owners": "مالکان ربات"}
 DELAYS = {"0": "همین حالا", "60": "۱ ساعت بعد", "360": "۶ ساعت بعد", "1440": "۲۴ ساعت بعد"}
 MAX_DELAY = 30 * 24 * 60
+URL = r"(https?|tg)://\S{3,500}"
+# دکمه‌های خود ربات که می‌شود زیر پیام گذاشت: (کلید متن دکمه، مقصد). در ربات‌های فرزند هم کار می‌کنند.
+INTERNAL = (("btn.plans", "plans"), ("menu.wallet", "w:home"), ("btn.topup", "w:top"), ("btn.subs", "w:subs"),
+            ("menu.download", "m:download"), ("menu.account", "acc:me"), ("btn.my_downloads", "dl:list:0"),
+            ("menu.invite", "g:invite"), ("menu.agency", "g:agency"), ("btn.gift", "g:gift"),
+            ("menu.support", "tk:home"), ("btn.ticket_new", "tk:new"), ("menu.tutorial", "tut:home"),
+            ("btn.main_menu", "home"))
 
 
 def media_path(broadcast_id):
@@ -33,8 +41,33 @@ def target_title(target):
     return TARGETS[target]
 
 
-def keyboard(text, url):
-    return Markup([[Btn(text, url=url)]]) if text else None
+def keyboard(text, target):
+    """target: آدرس اینترنتی، یا یکی از مقصدهای INTERNAL."""
+    if not text:
+        return None
+    if re.fullmatch(URL, target):
+        return Markup([[Btn(text, url=target)]])
+    return Markup([[Btn(text, callback_data=f"go:{target}")]])
+
+
+async def on_go(update, ctx):
+    """دکمه‌ی داخلیِ زیر پیام همگانی: همان دکمه‌ی ربات، با پاسخ در پیام تازه."""
+    import sarfix_users as users
+    target = update.callback_query.data[3:]
+    if target not in (t for _, t in INTERNAL):
+        return await update.callback_query.answer()
+    data = update.to_dict()
+    query = data["callback_query"]
+    for row in query["message"].get("reply_markup", {}).get("inline_keyboard", []):
+        for button in row:
+            if button.get("callback_data") == f"go:{target}":
+                button["callback_data"] = target
+    query["data"] = target
+    token = users.FRESH.set(True)
+    try:  # همه‌ی بررسی‌ها (تأیید شماره، دکمه‌ی غیرفعال، سقف درخواست) دوباره اعمال می‌شوند
+        await ctx.application.process_update(Update.de_json(data, ctx.bot))
+    finally:
+        users.FRESH.reset(token)
 
 
 def draft_of(ctx, nonce=None):
@@ -68,7 +101,10 @@ def draft_view(draft):
     delay = draft["delay"]
     when = DELAYS.get(str(delay), f"{delay} دقیقه بعد")
     kind = support.MEDIA.get(draft["media"] and draft["media"][0], "متن")
-    button = " → ".join(draft["button"]) if draft["button"] else "—"
+    button = "—"
+    if draft["button"]:
+        title, link = draft["button"]
+        button = f"{title} → {link}" if re.fullmatch(URL, link) else f"{title} (دکمه‌ی خود ربات)"
     text = (f"پیش‌نویس\nگیرنده: {target_title(draft['target'])} · {b.STORE.audience_size(draft['target'])} نفر\n"
             f"نوع: {kind}\nزمان: {when}\nدکمه: {button}\n\n{draft['text'][:2500]}")
     n = draft["nonce"]
@@ -78,6 +114,13 @@ def draft_view(draft):
                [Btn(("• " if str(delay) == k else "") + t, callback_data=f"bc:d:{n}:{k}") for k, t in DELAYS.items()],
                [Btn("⏱ زمان دلخواه", callback_data=f"bc:when:{n}"), Btn("✖️ انصراف", callback_data="bc:drop")]]
     return text, buttons
+
+
+def button_view(nonce):
+    items = [Btn(tx.t(key), callback_data=f"bc:int:{nonce}:{i}") for i, (key, _) in enumerate(INTERNAL)]
+    return ("برای دکمه‌ی لینک «عنوان دکمه | آدرس» را بفرست. مثال: کانال ما | https://t.me/name\n\n"
+            "یا یکی از دکمه‌های خود ربات را انتخاب کن:",
+            [items[i:i + 2] for i in range(0, len(items), 2)] + [back(f"bc:show:{nonce}")])
 
 
 def list_view(page):
@@ -157,10 +200,15 @@ async def on_broadcast(update, ctx):
         elif action == "btn":
             draft = draft_of(ctx, args[0])
             if not draft["button"]:
-                return await ask(update, ctx, ("bc_button", args[0]),
-                                 "«عنوان دکمه | آدرس» را بفرست. مثال: کانال ما | https://t.me/name",
-                                 f"bc:show:{args[0]}")
-            draft["button"] = None
+                ctx.user_data["ask"] = ("bc_button", args[0])
+                view = button_view(args[0])
+            else:
+                draft["button"] = None
+                view = draft_view(draft)
+        elif action == "int":
+            draft = draft_of(ctx, args[0])
+            key, target = INTERNAL[int(args[1])]
+            draft["button"] = (tx.t(key), target)
             view = draft_view(draft)
         elif action == "when":
             draft_of(ctx, args[0])
@@ -226,7 +274,7 @@ async def on_input(update, ctx, state):
             text = (message.text or "").strip()
             if kind == "bc_button":
                 title, _, url = (p.strip() for p in text.partition("|"))
-                if not title or len(title) > 40 or not re.fullmatch(r"(https?|tg)://\S{3,500}", url):
+                if not title or len(title) > 40 or not re.fullmatch(URL, url):
                     raise core.UserError("مثال درست: کانال ما | https://t.me/name")
                 draft["button"] = (title, url)
             else:  # bc_when

@@ -14,6 +14,7 @@ from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 
 import sarfix_backup as backup
 import sarfix_bots as bots
+import sarfix_broadcast as broadcast
 import sarfix_colors as colors
 import sarfix_commands as cmds
 import sarfix_off as off
@@ -368,7 +369,38 @@ class NewUser(Flow):
         self.assertEqual(await self.notices(7), [])
 
 
-for _cls in (NewUser, Phone, Flow, DisabledButtons, Commands, AutoColor, Formatting, Stages):
+class InternalButtons(Flow):
+    async def test_broadcast_button_opens_a_bot_page_in_a_new_message(self):
+        owner = config.OWNER_ID
+        await self.say(self.mother, 5, "/start")
+        await self.press(self.mother, owner, "bc:t:all")
+        await self.say(self.mother, owner, "تخفیف ویژه")
+        n = self.mother.user_data[owner]["draft"]["nonce"]
+        _, buttons = await self.press(self.mother, owner, f"bc:btn:{n}")
+        index = next(i for i, (_, t) in enumerate(broadcast.INTERNAL) if t == "w:home")
+        self.assertIn(f"bc:int:{n}:{index}", buttons)
+        await self.press(self.mother, owner, f"bc:int:{n}:{index}")
+        before = len(base.FakeTelegram.calls)
+        await self.press(self.mother, owner, f"bc:go:{n}")
+        await broadcast.send_due()
+        sent = [p for _, m, p in base.FakeTelegram.calls[before:]
+                if m == "sendMessage" and str(p.get("chat_id")) == "5"]
+        self.assertIn("go:w:home", str(sent[0]))
+
+        before = len(base.FakeTelegram.calls)
+        await self.tap(self.mother, 5, tx.t("menu.wallet"), "go:w:home")
+        methods = [m for _, m, _ in base.FakeTelegram.calls[before:]]
+        self.assertIn("sendMessage", methods)
+        self.assertNotIn("editMessageText", methods)  # خود تبلیغ پاک نمی‌شود
+
+    async def test_disabled_button_stays_disabled_under_broadcasts(self):
+        await self.say(self.mother, 5, "/start")
+        await self.press(self.mother, config.OWNER_ID, "ed:os:1:menu.wallet")
+        self.assertIn(tx.t("err.button_off"),
+                      await self.tap(self.mother, 5, tx.t("menu.wallet"), "go:w:home"))
+
+
+for _cls in (InternalButtons, NewUser, Phone, Flow, DisabledButtons, Commands, AutoColor, Formatting, Stages):
     for _name in [n for n in dir(ui.UiFlow) if n.startswith("test_")]:
         setattr(_cls, _name, None)
 
