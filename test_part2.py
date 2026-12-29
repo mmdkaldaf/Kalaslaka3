@@ -100,6 +100,8 @@ class Files(Flow):
             self.assertIn("/d/", await self.send_file(self.mother, 5, size=100 * tp.MB))  # بالای 20MB
             self.assertIn("سقف مجاز", await self.send_file(self.mother, 5, size=5000 * tp.MB))
         with mock.patch.object(a.shutil, "disk_usage", lambda p: NS(free=tp.MB)):
+            self.assertIn("/d/", await self.send_file(self.mother, 5, size=20 * tp.MB))  # پیش‌فرض: بدون دیسک
+            self.s.set_setting("save_files", "1")
             self.assertIn("فضای سرور", await self.send_file(self.mother, 5, size=30 * tp.MB))
 
     async def test_protected_and_foreign_messages_are_refused(self):

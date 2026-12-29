@@ -53,6 +53,7 @@ def reset():
     """هر تست از صفر: فایل‌ها و لینک‌های تست قبلی دوباره استفاده نشوند."""
     a.STORE.db.execute("DELETE FROM quota")
     a.STORE.db.execute("DELETE FROM links")
+    a.STORE.set_setting("save_files", "1")  # این تست‌ها حالت ذخیره روی دیسک‌اند؛ پیش‌فرض در test_relay
     for entry in os.scandir(a.CFG.files_dir):
         os.remove(entry.path)
 

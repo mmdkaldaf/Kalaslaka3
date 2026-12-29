@@ -565,6 +565,7 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["status"] for r in self.s.history(0, 5)], ["failed"])  # تاریخچه‌ی ربات‌ها جداست
 
     async def test_cancel_releases_quota_and_only_by_requester(self):
+        self.s.set_setting("save_files", "1")  # لغو حین دریافت فقط در حالت ذخیره معنا دارد
         started = asyncio.Event()
 
         class Slow(base.Reader):
@@ -1272,6 +1273,7 @@ class Engine(BotFlow):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.reader, self.calls, self.labels = base.Reader(), [], {"reader1": {}}
+        self.s.set_setting("save_files", "1")  # دریافت روی دیسک؛ حالت پیش‌فرض در test_relay
 
         @asynccontextmanager
         async def reader(label=None):
