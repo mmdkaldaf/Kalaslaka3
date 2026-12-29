@@ -102,7 +102,7 @@ def detail_view(bid):
     c = b.STORE.broadcast_counts(bid)
     total = sum(c.values())
     lines = [f"📢 پیام #{bid} · {state(row, c)}",
-             f"زمان ارسال: {time.strftime('%Y-%m-%d %H:%M', time.gmtime(row['send_at']))} UTC",
+             f"زمان ارسال: {core.jalali_time(row['send_at'])}",
              f"گیرنده: {total} · موفق: {c.get('sent', 0)} · ناموفق: {c.get('failed', 0)} · "
              f"در صف: {c.get('pending', 0) + c.get('sending', 0)} · متوقف‌شده: {c.get('cancelled', 0)}",
              f"پیشرفت: {(total - c.get('pending', 0) - c.get('sending', 0)) * 100 // total if total else 100}٪"]

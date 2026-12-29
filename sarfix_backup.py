@@ -84,7 +84,7 @@ def inspect(data):
             last = copy.one("SELECT MAX(created_at) FROM audit")[0]
         finally:
             copy.db.close()
-    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(last)) if last else "—"
+    when = core.jalali_time(last) if last else "—"
     return f"آخرین رویداد ثبت‌شده: {when}\nکاربران: {users} · ربات‌ها: {bots} · ردیف دفترکل: {rows}"
 
 

@@ -20,7 +20,7 @@ FILTERS = {"all": "همه", "active": "فعال", "new": "جدید", "subs": "ا
 
 
 def date(ts):
-    return time.strftime("%Y-%m-%d", time.gmtime(ts)) if ts else "—"
+    return core.jalali(ts) if ts else "—"
 
 
 ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:", "rc:")
@@ -87,7 +87,7 @@ def account_view(bot_id, uid):
                        "WHERE bot_id = ? AND user_id = ? AND status = 'done'", bot_id, uid)
     group = user_group(bot_id, uid)
     text = tx.t("account.home", name=u["first_name"] or "", username=f" (@{u['username']})" if u["username"] else "",
-                id=uid, date=core.jalali(u["created_at"], b.CFG.tz_min), subs=len(b.STORE.active_subs(bot_id, uid)),
+                id=uid, date=date(u["created_at"]), subs=len(b.STORE.active_subs(bot_id, uid)),
                 downloads=done["c"], size=core.human_bytes(done["s"]), balance=b.money(b.STORE.balance(bot_id, uid)),
                 earnings=b.money(b.STORE.balance(bot_id, uid, "earnings")), ref_code=f"ref{uid}",
                 phone=u["phone"] or "ثبت نشده", group=group, role="", **b.STORE.account_counts(bot_id, uid))
@@ -200,7 +200,7 @@ def profile_view(actor, bot_id, uid):
     until = b.STORE.suspended_until(bot_id, uid)
     status = "مسدود" if blocked else "فعال"
     if until:
-        status = "تعلیق تا " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
+        status = "تعلیق تا " + core.jalali_time(until)
     done = b.STORE.one("SELECT COUNT(*) c, COALESCE(SUM(bytes),0) s FROM jobs "
                        "WHERE bot_id = ? AND user_id = ? AND status = 'done'", bot_id, uid)
     lines = [f"👤 {u['first_name'] or ''}" + (f" (@{u['username']})" if u["username"] else ""),
@@ -346,7 +346,7 @@ def audit_text(action, detail):
 
 def audit_view(page):
     rows = b.STORE.q("SELECT * FROM audit ORDER BY id DESC LIMIT 11 OFFSET ?", page * 10)
-    lines = [f"{time.strftime('%m-%d %H:%M', time.gmtime(r['created_at']))} · {r['actor']} · "
+    lines = [f"{core.jalali_time(r['created_at'])} · {r['actor']} · "
              f"{audit_text(r['action'], r['detail'])}" for r in rows[:10]]
     nav = []
     if page > 0:

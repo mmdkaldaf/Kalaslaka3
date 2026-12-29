@@ -162,7 +162,7 @@ async def start_topup(update, ctx, amount=None):
 
 
 def invoice_view(r):
-    deadline = time.strftime("%H:%M", time.gmtime(r["expires_at"] + b.CFG.tz_min * 60))
+    deadline = core.jalali_time(r["expires_at"]).split()[1]
     values = dict(number=r["id"], amount=b.money(r["amount"]), deadline=deadline,
                   rules=b.STORE.setting("payment_rules"))
     if r["method"] == "card":

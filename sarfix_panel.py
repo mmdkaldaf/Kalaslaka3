@@ -32,9 +32,9 @@ def val(sql, *args):
 
 
 def since_of(days):
-    """امروز = از ابتدای روز UTC؛ بقیه = همان تعداد روز گذشته."""
+    """امروز = از ابتدای روز تهران؛ بقیه = همان تعداد روز گذشته."""
     now = int(time.time())
-    return now - now % DAY if days == 1 else now - days * DAY
+    return now - (now + core.TEHRAN_MIN * 60) % DAY if days == 1 else now - days * DAY
 
 
 def files_size():
@@ -307,7 +307,7 @@ CATEGORIES = {"telegram": "تلگرام", "database": "دیتابیس", "storage
 
 
 def stamp(ts):
-    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts)) if ts else "—"
+    return core.jalali_time(ts) if ts else "—"
 
 
 def security_view():

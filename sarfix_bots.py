@@ -175,7 +175,7 @@ def admit(bot_id, uid):
     """دلیل رد، یا None."""
     if STORE.is_blocked(bot_id, uid):
         until = STORE.suspended_until(bot_id, uid)
-        reason = f"حساب تو تا {time.strftime('%Y-%m-%d %H:%M', time.gmtime(until))} UTC تعلیق شده است." \
+        reason = f"حساب تو تا {core.jalali_time(until)} (وقت تهران) تعلیق شده است." \
             if until else "دسترسی تو مسدود شده است."
         return reason if rate_ok((bot_id, uid)) else Quiet(reason)
     staff = bot_id == 0 and is_staff(uid)  # مدیران در ربات مادر حتی وقتی برای عموم بسته است

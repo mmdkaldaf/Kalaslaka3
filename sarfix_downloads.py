@@ -278,7 +278,7 @@ def job_lines(job):
     lines = []
     if job["filename"]:
         lines.append(f"فایل: {job['filename']} · {core.human_bytes(job['bytes'])}")
-    stamp = lambda t: time.strftime("%m-%d %H:%M", time.gmtime(t)) + " UTC"
+    stamp = core.jalali_time
     lines.append(f"ثبت: {stamp(job['created_at'])}")
     if job["finished_at"]:
         lines.append(f"پایان: {stamp(job['finished_at'])}")
