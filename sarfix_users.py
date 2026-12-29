@@ -62,8 +62,10 @@ async def show(update, text, buttons):
     await q.answer()
     try:
         await q.edit_message_text(text[:4000], reply_markup=kb)
-    except BadRequest as e:  # دوبار زدن همان دکمه
-        if "not modified" not in str(e).lower():
+    except BadRequest as e:
+        if "no text in the message" in str(e).lower():  # دکمه‌ی زیر عکس یا فایل: صفحه در پیام تازه
+            return await q.message.reply_text(text[:4000], reply_markup=kb)
+        if "not modified" not in str(e).lower():  # دوبار زدن همان دکمه
             raise
 
 

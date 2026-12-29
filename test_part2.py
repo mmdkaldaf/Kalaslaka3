@@ -544,6 +544,18 @@ class Backup(tp.BotFlow):
         self.assertEqual([p["chat_id"] for p in sent], [bots.rs.OWNER_ID])
         self.assertTrue(self.s.one("SELECT 1 FROM audit WHERE action = 'backup_auto'"))
 
+    async def test_button_under_the_backup_file_opens_a_new_message(self):
+        original = tp.FakeTelegram.do_request
+
+        async def on_document(fake, url, method, request_data=None, **kwargs):
+            if url.endswith("/editMessageText"):  # پیامِ دکمه فایل است و متن ندارد
+                return 400, b'{"ok": false, "description": "Bad Request: there is no text in the message to edit"}'
+            return await original(fake, url, method, request_data, **kwargs)
+
+        with mock.patch.object(tp.FakeTelegram, "do_request", on_document):
+            await self.press(self.mother, 1, "p:rst")
+        self.assertIn(".backup", [p for _, n, p in tp.FakeTelegram.calls if n == "sendMessage"][-1]["text"])
+
     async def test_restore_screens_are_owner_only(self):
         self.s.set_role(50, "admin", 1)
         self.s.db.execute("UPDATE admins SET permissions = 'system.backup' WHERE user_id = 50")
