@@ -602,7 +602,7 @@ async def on_panel(update, ctx):
                 await backup_files.send(os.path.join(b.BACKUP_DIR, name))
         elif action == "rst":
             return await ask(update, ctx, ("p_restore",),
-                             "فایل ‎.backup را همین‌جا بفرست. پیش از جایگزینی تأیید می‌گیرم.", "p:bk")
+                             "فایل ‎.backup (یا ‎.db) را همین‌جا بفرست. پیش از جایگزینی تأیید می‌گیرم.", "p:bk")
         elif action == "rsty":
             data = ctx.user_data.pop("restore", None)
             if not data:

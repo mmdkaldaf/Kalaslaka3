@@ -147,7 +147,8 @@ SQLite و نشست خود ربات روی Volume مسیر `/data`، وب‌سر�
 - هر روز و با `/backup`: `/data/backups/sarfix-*.db` (سه نسخه).
 - نسخه‌ی رمزشده (`sarfix-*.backup`) هر روز برای مالک در ربات فرستاده می‌شود؛ کلید آن `TOKEN_ENCRYPTION_KEY` است
   و داخل فایل نیست، پس آن را جدا نگه دارید. بازیابی: پنل ← «💾 پشتیبان‌گیری» ← «♻️ بازیابی از فایل» (تا ۲۰
-  مگابایت). فایل بزرگ‌تر: `python sarfix_backup.py <فایل> <پوشه>` و سپس روش دستی زیر.
+  مگابایت). همه‌ی نسخه‌های قبلی پذیرفته می‌شوند: `.backup`، دیتابیس خام `.db` (پشتیبان Volume یا `before-vN`)
+  و دیتابیس پیش از Migration؛ روی کپی موقت Migrate می‌شوند و از وضعیت فعلی `before-restore.db` می‌ماند. فایل بزرگ‌تر: `python sarfix_backup.py <فایل> <پوشه>` و سپس روش دستی زیر.
 - بازیابی: سرویس را متوقف کنید، نسخه را روی `/data/sarfix.db` کپی کنید (فایل‌های `sarfix.db-wal` و `-shm` را
   پاک کنید).
 - بازگشت کد: Deploy قبلی را دوباره اجرا کنید. Migrationها افزایشی‌اند و کد قبلی روی دیتابیس تازه کار می‌کند؛
@@ -166,7 +167,7 @@ SQLite و نشست خود ربات روی Volume مسیر `/data`، وب‌سر�
 
 ```
 pip install -r requirements.txt
-for t in test_core test_app test_platform test_security test_deploy test_ui test_part2 test_relay; do python $t.py; done
+for t in test_core test_app test_platform test_security test_deploy test_ui test_part2 test_relay test_features; do python $t.py; done
 ```
 
 تست‌ها Bot API و MTProto ساختگی دارند و جای آزمایش واقعی در تلگرام را نمی‌گیرند.
