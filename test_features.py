@@ -315,7 +315,7 @@ class Phone(Flow):
         consent = tx.t("account.consent")
         await self.say(self.mother, 9, "/start")
         for text in ("/start ref9", "/wallet", tx.t("menu.wallet"), "سلام"):
-            self.assertEqual(await self.say(self.mother, 5, text), consent, text)
+            self.assertTrue((await self.say(self.mother, 5, text)).endswith(consent), text)
         self.assertEqual((await self.press(self.mother, 5, "w:home"))[0].count(consent), 1)
         self.assertIn("خودت", await self.contact(self.mother, 5, 6))
         self.assertFalse(phones.verified(5))
@@ -346,7 +346,29 @@ class Phone(Flow):
         self.assertFalse(phones.verified(5))
 
 
-for _cls in (Phone, Flow, DisabledButtons, Commands, AutoColor, Formatting, Stages):
+class NewUser(Flow):
+    async def notices(self, uid, text="/start"):
+        before = len(base.FakeTelegram.calls)
+        await self.say(self.mother, uid, text)
+        return [p["text"] for _, _, p in base.FakeTelegram.calls[before:]
+                if str(p.get("chat_id")) == str(config.OWNER_ID) and "کاربر جدید" in str(p.get("text"))]
+
+    async def test_owner_hears_about_each_new_user_once(self):
+        self.assertEqual(await self.notices(5, "سلام"), [])
+        self.assertIn("شناسه: 5", (await self.notices(5))[0])
+        self.assertEqual(await self.notices(5), [])
+        self.s.set_setting("notif_new_user", "0", 1)
+        self.assertEqual(await self.notices(6), [])
+        self.s.set_setting("notif_new_user", "1", 1)
+        self.assertEqual(await self.notices(6), [])
+
+    async def test_notice_does_not_wait_for_phone_verification(self):
+        self.s.set_setting("require_phone", "1")
+        self.assertEqual(len(await self.notices(7)), 1)
+        self.assertEqual(await self.notices(7), [])
+
+
+for _cls in (NewUser, Phone, Flow, DisabledButtons, Commands, AutoColor, Formatting, Stages):
     for _name in [n for n in dir(ui.UiFlow) if n.startswith("test_")]:
         setattr(_cls, _name, None)
 

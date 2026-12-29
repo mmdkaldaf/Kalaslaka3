@@ -84,6 +84,8 @@ async def gate(update, ctx):
     b.STORE.touch(bot_id, uid, user.first_name, user.username)
     if update.callback_query:
         await update.callback_query.answer()
+    if text.startswith("/start"):
+        await b.announce_new_user(bot_id, user)
     if b.rate_ok((bot_id, uid)):
         await ask(update)
     raise ApplicationHandlerStop

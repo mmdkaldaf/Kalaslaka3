@@ -92,7 +92,7 @@ def account_view(bot_id, uid):
                 downloads=done["c"], size=core.human_bytes(done["s"]), balance=b.money(b.STORE.balance(bot_id, uid)),
                 earnings=b.money(b.STORE.balance(bot_id, uid, "earnings")), ref_code=f"ref{uid}",
                 phone="تأیید شده ✅" if phones.has_number(uid) else "ثبت نشده", group=group, role="", **b.STORE.account_counts(bot_id, uid))
-    calls = {"btn.phone": "acc:phone", "btn.pays": "w:pays", "btn.prefs": "acc:prefs", "btn.plans": "plans"}
+    calls = {"btn.phone": "acc:phone", "btn.pays": "w:pays", "btn.plans": "plans"}
     if phones.required() or not b.config.fernet:  # شماره‌ی تأییدشده حذف‌شدنی نیست؛ بدون کلید ذخیره نمی‌شود
         del calls["btn.phone"]
     elif phones.has_number(uid):
@@ -103,21 +103,9 @@ def account_view(bot_id, uid):
     return text, tx.arrange("account", {k: Btn(labels[k], callback_data=data) for k, data in calls.items()})
 
 
-def prefs_view(bot_id, uid):
-    on = bool(b.STORE.user(bot_id, uid)["notify"])
-    return (tx.t("account.prefs_on" if on else "account.prefs_off"),
-            [[Btn(tx.t("btn.broadcast_off" if on else "btn.broadcast_on"), callback_data=f"acc:notify:{int(not on)}")],
-             [Btn(tx.t("btn.back"), callback_data="acc:me")]])
-
-
 @b.handler
 async def account_cmd(update, ctx):
     await show(update, *account_view(b.tenant(ctx), update.effective_user.id))
-
-
-@b.handler
-async def prefs_cmd(update, ctx):
-    await show(update, *prefs_view(b.tenant(ctx), update.effective_user.id))
 
 
 @b.handler
@@ -125,14 +113,11 @@ async def on_account(update, ctx):
     """فقط حساب خود فشاردهنده‌ی دکمه؛ شناسه‌ای از Callback خوانده نمی‌شود."""
     parts = update.callback_query.data.split(":")
     bot_id, uid = b.tenant(ctx), update.effective_user.id
-    if parts[1] == "notify":
-        b.STORE.set_notify(bot_id, uid, parts[2] == "1")
     if parts[1] == "phone":
         return await ask_phone(update)
     if parts[1] == "nophone" and not phones.required():
         phones.forget(uid)
-    view = account_view if parts[1] in ("me", "nophone") else prefs_view
-    await show(update, *view(bot_id, uid))
+    await show(update, *account_view(bot_id, uid))  # دکمه‌های قدیمیِ «تنظیمات» هم به حساب می‌رسند
 
 
 async def ask_phone(update):

@@ -101,6 +101,13 @@ class Platform(core.Store):
         return self.db.execute("UPDATE users SET greeted_at = ? WHERE bot_id = ? AND user_id = ? AND greeted_at IS NULL",
                                (int(time.time()), bot_id, user_id)).rowcount == 1
 
+    def mark_started(self, bot_id, user_id):
+        """فقط برای اولین /start هر کاربر (در هیچ‌یک از ربات‌ها شروع نکرده باشد) True."""
+        new = not self.one("SELECT 1 FROM users WHERE user_id = ? AND started_at IS NOT NULL", user_id)
+        self.db.execute("UPDATE users SET started_at = ? WHERE bot_id = ? AND user_id = ? AND started_at IS NULL",
+                        (int(time.time()), bot_id, user_id))
+        return new
+
     # ---------- حساب کاربر ----------
     def touch(self, bot_id, user_id, first_name, username):
         self.db.execute("UPDATE users SET first_name = ?, username = ?, last_seen = ? "
@@ -140,10 +147,6 @@ class Platform(core.Store):
             self.db.execute("DELETE FROM ui_menu WHERE menu = ?", (menu,))
             self.db.executemany("INSERT INTO ui_menu (menu, key, position, hidden) VALUES (?, ?, ?, ?)",
                                 [(menu, key, i, int(hidden)) for i, (key, hidden) in enumerate(items)])
-
-    def set_notify(self, bot_id, user_id, value):
-        self.db.execute("UPDATE users SET notify = ? WHERE bot_id = ? AND user_id = ?",
-                        (int(value), bot_id, user_id))
 
     def set_note(self, bot_id, user_id, note, actor):
         if not self.db.execute("UPDATE users SET note = ? WHERE bot_id = ? AND user_id = ?",
@@ -1149,9 +1152,7 @@ class Platform(core.Store):
             return f"SELECT DISTINCT s.bot_id, s.user_id {live} AND p.code = ?", (now, arg)
         raise core.UserError("مقصد: all | bot:ID | owners | agents | subscribers | plan:CODE")
 
-    # کاربرانی که دریافت پیام همگانی را خاموش کرده‌اند کنار گذاشته می‌شوند
-    _WANTED = ("FROM t WHERE NOT EXISTS (SELECT 1 FROM users WHERE users.bot_id = t.b AND users.user_id = t.u "
-               "AND users.notify = 0)")
+    _WANTED = "FROM t"
 
     def audience_size(self, target):
         sql, args = self.audience(target)

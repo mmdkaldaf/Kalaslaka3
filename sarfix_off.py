@@ -10,7 +10,7 @@ import sarfix_texts as tx
 MAX_MESSAGE = 200  # سقف متن هشدار تلگرام
 # دستورهایی که همان کار دکمه‌ی منوی اصلی را می‌کنند
 COMMANDS = {"quota": "sub", "wallet": "wallet", "invite": "invite", "agency": "agency", "history": "history",
-            "help": "help", "support": "support", "tutorial": "tutorial", "account": "account", "prefs": "prefs",
+            "help": "help", "support": "support", "tutorial": "tutorial", "account": "account",
             "newbot": "newbot", "bots": "mybots"}
 
 

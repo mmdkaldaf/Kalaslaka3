@@ -688,7 +688,7 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
             await self.say(self.mother, uid, "/start")
         self.s.set_role(50, "admin", 1)
         seen, queue = set(), []
-        for command in ("/admin", "/account", "/prefs", "/addadmin 77", bots.ACCOUNT, bots.PREFS):
+        for command in ("/admin", "/account", "/addadmin 77", bots.ACCOUNT):
             before = len(FakeTelegram.calls)
             await self.say(self.mother, 1, command)
             queue += [d for _, _, p in FakeTelegram.calls[before:] for d in callbacks(p)]
@@ -719,21 +719,23 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
                 await self.settle()
         for prefix in ("dl:j:", "dl:link:", "dl:delok:", "dl:retry:", "adm:dj:", "adm:dr:", "adm:clean",
                        "adm:users:", "adm:users:all:1", "adm:u:", "adm:blk:", "adm:a:", "adm:perm:", "adm:roles:",
-                       "adm:delok:", "adm:audit:", "adm:home", "acc:notify:", "acc:me", "plans",
+                       "adm:delok:", "adm:audit:", "adm:home", "plans",
                        "adm:sus:", "p:sec", "p:secint", "p:secrt", "p:secerr:"):
             self.assertTrue(any(d.startswith(prefix) for d in seen), prefix)
         self.assertTrue(all(len(d.encode()) <= 64 for d in seen))
 
-    async def test_account_profile_and_broadcast_opt_out(self):
+    async def test_account_profile_and_everyone_gets_messages(self):
         await self.say(self.mother, 5, "/start")
         await self.say(self.mother, 6, "/start")
         self.assertEqual(self.s.user(0, 5)["first_name"], "u")
         self.assertIn("شناسه: 5", await self.say(self.mother, 5, "/account"))
-        await self.press(self.mother, 5, "acc:notify:0")
-        self.assertEqual((self.s.user(0, 5)["notify"], self.s.user(0, 6)["notify"]), (0, 1))
+        # کاربر عادی تنظیم اعلان ندارد؛ خاموشیِ نسخه‌ی قبل هم اثری ندارد
+        self.s.db.execute("UPDATE users SET notify = 0 WHERE user_id = 5")
+        text, buttons = await self.press(self.mother, 5, "acc:notify:0")
+        self.assertFalse([b for b in buttons if b.startswith(("acc:notify", "acc:prefs"))])
         _, n = self.s.create_broadcast("all", "x")
-        self.assertEqual([r["user_id"] for r in self.s.due_deliveries()], [6])
-        self.assertEqual(n, 1)
+        self.assertEqual(sorted(r["user_id"] for r in self.s.due_deliveries()), [5, 6])
+        self.assertEqual(n, 2)
 
     async def test_admin_works_while_bot_is_closed(self):
         self.s.set_setting("open_public", "0")
@@ -1459,22 +1461,21 @@ class SupportStore(unittest.TestCase):
         self.assertRaises(core.UserError, s.open_ticket, 0, 5, "bug", "extra")
         self.assertEqual(s.one("SELECT COUNT(*) c FROM tickets")["c"], platform.MAX_OPEN_TICKETS)
 
-    def test_audience_opt_out_stop_and_interrupted_send(self):
+    def test_audience_stop_and_interrupted_send(self):
         s = fresh()
         for uid in (5, 6, 7):
             s.seen(0, uid)
-        s.db.execute("UPDATE users SET notify = 0 WHERE user_id = 7")
         for target in ("all", "active", "inactive", "new", "subs", "nosubs", "expired", "agent", "owners",
                        "agents", "bot:0"):
             s.audience_size(target)
-        self.assertEqual((s.audience_size("all"), s.audience_size("nosubs"), s.audience_size("subs")), (2, 2, 0))
+        self.assertEqual((s.audience_size("all"), s.audience_size("nosubs"), s.audience_size("subs")), (3, 3, 0))
         bid, n = s.create_broadcast("all", "t")
         rows = s.due_deliveries()
         s.mark_delivery(rows[0], "sending")
         s.stop_broadcast(bid, 1)
         self.assertEqual(s.due_deliveries(), [])
         s.recover_deliveries()
-        self.assertEqual(s.broadcast_counts(bid), {"failed": 1, "cancelled": 1})
+        self.assertEqual(s.broadcast_counts(bid), {"failed": 1, "cancelled": 2})
         self.assertRaises(core.UserError, s.stop_broadcast, bid, 1)
 
 

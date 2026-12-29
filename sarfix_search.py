@@ -90,7 +90,6 @@ MENU_WORDS = {
     "agency": ("نمایندگی درآمد زیرمجموعه", "agency namayandegi"),
     "history": ("تاریخچه دانلودها", "history tarikhche"),
     "account": ("حساب من پروفایل شناسه شماره تماس", "account profile hesab"),
-    "prefs": ("تنظیمات اعلان خاموش پیام همگانی", "settings notifications tanzimat"),
     "help": ("راهنما کمک دستورها", "help rahnama komak"),
     "support": ("پشتیبانی تماس مشکل تیکت", "support poshtibani ticket"),
     "tutorial": ("آموزش قدم به قدم", "tutorial amozesh"),

@@ -47,7 +47,7 @@ _mtproto_lock = asyncio.Lock()
 DOWNLOAD, SUB, WALLET, INVITE, AGENCY, HISTORY, HELP, SUPPORT, MYBOTS, MANAGE = (
     "⬇️ دانلود", "📦 اشتراک من", "💰 کیف پول", "🎁 دعوت دوستان", "🤝 نمایندگی", "🕘 تاریخچه",
     "📖 راهنما", "🆘 پشتیبانی", "🤖 ربات‌های من", "⚙️ مدیریت ربات")
-ACCOUNT, PREFS = "👤 حساب من", "🔧 تنظیمات"
+ACCOUNT = "👤 حساب من"
 
 
 class Redact(logging.Formatter):
@@ -333,7 +333,18 @@ async def close_reader(bot_id):
 # ---------------- کاربر ----------------
 @handler
 async def start(update, ctx):
+    await announce_new_user(tenant(ctx), update.effective_user)
     await greet(update, ctx)
+
+
+async def announce_new_user(bot_id, user):
+    """با اولین /start هر کاربر (نه تکراری) به مالک خبر می‌دهد."""
+    if not STORE.mark_started(bot_id, user.id) or user.id == config.OWNER_ID or not enabled("new_user"):
+        return
+    name = (user.first_name or "—") + (f" (@{user.username})" if user.username else "")
+    where = f"\nربات: @{STORE.bot(bot_id)['username']}" if bot_id else ""
+    await notify(0, config.OWNER_ID, f"🆕 کاربر جدید: {name}\nشناسه: {user.id}{where}",
+                 reply_markup=InlineKeyboardMarkup([[Btn("👤 پروفایل", callback_data=f"adm:u:{bot_id}:{user.id}")]]))
 
 
 async def greet(update, ctx, after_phone=False):
@@ -837,10 +848,10 @@ def add_handlers(application, bot_id):
         "start": start, "help": help_cmd, "tutorial": tutorial.tutorial_cmd, "quota": quota_cmd, "plans": plans_cmd, "buy": buy_cmd,
         "wallet": finance.wallet_cmd, "topup": topup_cmd, "invite": growth.invite_cmd, "agency": growth.agency_cmd,
         "withdraw": withdraw_cmd, "history": downloads.history_cmd, "welcome": welcome_cmd, "price": price_cmd,
-        "botname": botname_cmd, "support": support.support_cmd, "account": users.account_cmd, "prefs": users.prefs_cmd}
+        "botname": botname_cmd, "support": support.support_cmd, "account": users.account_cmd}
     buttons = {"download": download_hint, "sub": quota_cmd, "wallet": finance.wallet_cmd, "invite": growth.invite_cmd,
                "agency": growth.agency_cmd, "history": downloads.history_cmd, "help": help_cmd,
-               "support": support.support_cmd, "tutorial": tutorial.tutorial_cmd, "search": search.search_cmd, "manage": mine.manage, "account": users.account_cmd, "prefs": users.prefs_cmd}
+               "support": support.support_cmd, "tutorial": tutorial.tutorial_cmd, "search": search.search_cmd, "manage": mine.manage, "account": users.account_cmd}
     if bot_id == 0:
         commands.update({
             "newbot": newbot, "bots": mine.mybots, "admin": admin_cmd, "plans_admin": plans_admin, "addplan": addplan,
