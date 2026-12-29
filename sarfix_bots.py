@@ -218,7 +218,7 @@ def handler(fn):
 
 # ورودی‌های متنی پنل مدیریت
 ADMIN_INPUTS = ("rreason", "p_", "e_", "bc_", "g_new", "g_cf", "g_camp", "g_percent", "g_acode", "t_staff", "t_note",
-                "t_find", "pnew", "pf", "adj")
+                "t_find", "pnew", "pf", "adj", "jn_")
 
 
 def error_nav(update, ask):
@@ -357,7 +357,7 @@ async def greet(update, ctx, after_phone=False):
     """خوش‌آمد و منو: با /start، یا بلافاصله پس از تأیید شماره."""
     bot_id, uid = tenant(ctx), update.effective_user.id
     welcome = STORE.bot(bot_id)["welcome"] if bot_id else None
-    await update.message.reply_text(welcome or tx.t("start.welcome"), reply_markup=menu(bot_id, uid))
+    await update.effective_message.reply_text(welcome or tx.t("start.welcome"), reply_markup=menu(bot_id, uid))
     import sarfix_commands as cmds
     import sarfix_flows as flows
     first = STORE.first_start(bot_id, uid)
@@ -455,6 +455,9 @@ async def on_text(update, ctx):
     if ask and ask[0].startswith("bot_"):  # توکن، اسم، خوش‌آمد و قیمت ربات
         import sarfix_mybots as mine
         return await mine.on_input(update, ctx, ask)
+    if ask and ask[0].startswith("jn_"):
+        import sarfix_join as join
+        return await join.on_input(update, ctx, ask)
     if ask and ask[0] == "flow":
         import sarfix_flows as flows
         return await flows.answer(update, ctx, ask)
@@ -483,6 +486,9 @@ async def on_media(update, ctx):
     import sarfix_downloads as downloads
     import sarfix_support as support
     ask = ctx.user_data.get("ask")
+    if ask and ask[0] == "jn_add":  # پیام فورواردشده از کانال ممکن است رسانه باشد
+        import sarfix_join as join
+        return await join.on_input(update, ctx, ask)
     if ask and ask[0] == "p_restore" and tenant(ctx) == 0 and update.effective_user.id == config.OWNER_ID:
         import sarfix_backup
         return await sarfix_backup.on_file(update, ctx)
@@ -848,6 +854,7 @@ def add_handlers(application, bot_id):
     import sarfix_off as off
     import sarfix_flows as flows
     import sarfix_phone as phone
+    import sarfix_join as join
     application.bot_data["tenant"] = bot_id
     priv = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
     commands = {
@@ -869,8 +876,10 @@ def add_handlers(application, bot_id):
             "finduser": users.finduser_cmd, "note": users.note_cmd, "addadmin": users.addadmin_cmd})
         buttons.update({"newbot": mine.new_bot, "mybots": mine.mybots})
     application.bot_data["menu"] = buttons
-    application.add_handler(CallbackQueryHandler(phone.gate), group=-2)  # پیش از تأیید شماره هیچ‌چیز اجرا نمی‌شود
-    application.add_handler(MessageHandler(filters.ALL & ~filters.CONTACT & priv, phone.gate), group=-2)
+    application.add_handler(CallbackQueryHandler(phone.gate), group=-3)  # پیش از تأیید شماره هیچ‌چیز اجرا نمی‌شود
+    application.add_handler(MessageHandler(filters.ALL & ~filters.CONTACT & priv, phone.gate), group=-3)
+    application.add_handler(CallbackQueryHandler(join.gate), group=-2)
+    application.add_handler(MessageHandler(filters.ALL & ~filters.CONTACT & priv, join.gate), group=-2)
     application.add_handler(CallbackQueryHandler(off.gate), group=-1)  # دکمه‌ی غیرفعال به هیچ Handlerی نمی‌رسد
     application.add_handler(MessageHandler(filters.TEXT & priv, off.gate), group=-1)
     for name, fn in commands.items():
@@ -879,7 +888,8 @@ def add_handlers(application, bot_id):
                         (r"^fin:", finance.on_finance), (r"^rc:(ok|no|nr|why|back|stop):\d+$", finance.on_receipt_decision),
                         (r"^g:", growth.on_user), (r"^gr:", growth.on_admin), (r"^p:", panel.on_panel),
                         (r"^plans$", plans_cmd), (r"^tk:", support.on_user), (r"^ta:", support.on_staff),
-                        (r"^bc:", broadcast.on_broadcast), (r"^go:", broadcast.on_go), (r"^ads:(on|off)$", broadcast.on_ads), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),
+                        (r"^bc:", broadcast.on_broadcast), (r"^go:", broadcast.on_go), (r"^ads:(on|off)$", broadcast.on_ads), (r"^join:check$", join.on_check),
+                        (r"^jn:", join.on_panel), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),
                         (r"^rep:", on_report), (r"^dl:", downloads.on_download), (r"^(mb|tog):", mine.on_button),
                         (r"^acc:", users.on_account), (r"^adm:", users.on_admin), (r"^ed:", editor.on_editor),
                         (r"^tut:", tutorial.on_tutorial), (r"^fl:", flows.on_button), (r"^(home$|m:)", tutorial.on_home)):

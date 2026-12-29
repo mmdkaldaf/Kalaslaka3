@@ -235,6 +235,8 @@ ALTER TABLE users ADD COLUMN consent_at INTEGER;
 ALTER TABLE users ADD COLUMN ads_off INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN gone_at INTEGER;
 ALTER TABLE deliveries ADD COLUMN sent_at INTEGER;
+CREATE TABLE join_stats (chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, asked_at INTEGER NOT NULL,
+  joined_at INTEGER, PRIMARY KEY (chat_id, user_id));
 UPDATE users SET started_at = created_at, greeted_at = created_at;
 """
 

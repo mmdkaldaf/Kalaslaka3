@@ -15,7 +15,9 @@ from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 
 import sarfix_backup as backup
 import sarfix_bots as bots
-from telegram.error import Forbidden, RetryAfter
+from types import SimpleNamespace
+from telegram.error import Forbidden, RetryAfter, TelegramError
+from telegram.ext import ExtBot
 import sarfix_broadcast as broadcast
 import sarfix_colors as colors
 import sarfix_commands as cmds
@@ -25,6 +27,7 @@ import sarfix_texts as tx
 import sarfix_config as config
 import sarfix_core as core
 import sarfix_flows as flows
+import sarfix_join as join
 import sarfix_format as formatting
 import sarfix_migrations as migrations
 import sarfix_users as users
@@ -459,7 +462,91 @@ class AdLimits(Flow):
         self.assertEqual(len(self.s.due_deliveries()), 1)
 
 
-for _cls in (AdLimits, InternalButtons, NewUser, Phone, Flow, DisabledButtons, Commands, AutoColor, Formatting, Stages):
+class ForcedJoin(Flow):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        join._ok.clear()
+        self.members, owner = set(), config.OWNER_ID
+
+        async def joined(chat_id, uid):
+            return (chat_id, uid) in self.members
+
+        self.real_joined = join.joined
+        patch = mock.patch.object(join, "joined", joined)
+        patch.start()
+        self.addCleanup(patch.stop)
+        join.save(owner, [{"id": -1001, "title": "کانال", "url": "https://t.me/c_one", "on": True},
+                          {"id": -1002, "title": "گروه", "url": "https://t.me/g_two", "on": True}], "test")
+
+    async def test_every_enabled_chat_is_required_and_counted(self):
+        prompt = tx.t("notice.join")
+        for text in ("/start", "/wallet", "سلام"):
+            self.assertIn(prompt, await self.say(self.mother, 5, text), text)
+        _, buttons = await self.press(self.mother, 5, "w:home")
+        self.assertIn("join:check", buttons)
+        self.members.add((-1001, 5))
+        out = await self.tap(self.mother, 5, tx.t("btn.join_check"), "join:check")
+        self.assertIn("گروه", out)
+        self.assertNotIn(tx.t("start.welcome"), out)
+        self.members.add((-1002, 5))
+        out = await self.tap(self.mother, 5, tx.t("btn.join_check"), "join:check")
+        self.assertIn(tx.t("start.welcome"), out)
+        self.assertNotIn(prompt, await self.say(self.mother, 5, "/wallet"))
+        self.assertEqual((join.counts(-1001), join.counts(-1002)), ((1, 1), (1, 1)))
+
+    async def test_adding_a_chat_needs_the_bot_to_be_its_admin(self):
+        owner, role = config.OWNER_ID, ["member"]
+
+        async def get_chat(bot, chat_id):
+            return SimpleNamespace(id=-1003, title="تازه", username="fresh", invite_link=None)
+
+        async def get_chat_member(bot, chat_id, user_id):
+            return SimpleNamespace(status=role[0])
+
+        with mock.patch.object(ExtBot, "get_chat", get_chat), \
+                mock.patch.object(ExtBot, "get_chat_member", get_chat_member):
+            await self.press(self.mother, owner, "jn:add")
+            self.assertIn("مدیر آنجا نیست", await self.say(self.mother, owner, "@fresh"))
+            role[0] = "administrator"
+            await self.say(self.mother, owner, "@fresh")  # سؤال پس از خطا باز مانده
+        self.assertEqual(join.items()[-1], {"id": -1003, "title": "تازه", "url": "https://t.me/fresh", "on": True})
+
+    async def test_membership_statuses(self):
+        for status, expected in {"left": False, "kicked": False, "member": True, "creator": True}.items():
+            async def get_chat_member(bot, chat_id, user_id, status=status):
+                return SimpleNamespace(status=status)
+
+            with mock.patch.object(ExtBot, "get_chat_member", get_chat_member):
+                self.assertIs(await self.real_joined(-1001, 5), expected, status)
+
+        async def broken(bot, chat_id, user_id):
+            raise TelegramError("Member list is inaccessible")
+
+        with mock.patch.object(ExtBot, "get_chat_member", broken):
+            self.assertTrue(await self.real_joined(-1001, 5))  # خطای تنظیم کاربر را قفل نمی‌کند
+
+    async def test_owner_manages_each_chat_and_the_texts(self):
+        owner = config.OWNER_ID
+        for data in ("jn:on:-1001:0", "jn:on:-1002:0"):
+            await self.press(self.mother, owner, data)
+        self.assertNotIn(tx.t("notice.join"), await self.say(self.mother, 5, "/start"))
+        await self.press(self.mother, owner, "jn:on:-1001:1")
+        await self.press(self.mother, owner, "jn:ttl:-1001")
+        await self.say(self.mother, owner, "کانال خبر")
+        await self.press(self.mother, owner, "jn:t:notice.join")
+        await self.say(self.mother, owner, "اول عضو شو")
+        before = len(base.FakeTelegram.calls)
+        self.assertIn("اول عضو شو", await self.say(self.mother, 6, "/start"))
+        self.assertIn("کانال خبر", str(base.FakeTelegram.calls[before:]))
+        self.assertNotIn("g_two", str(base.FakeTelegram.calls[before:]))
+        self.assertIn("1", (await self.press(self.mother, owner, "jn:home"))[0])
+        await self.press(self.mother, owner, "jn:dely:-1001")
+        self.assertEqual([x["id"] for x in join.items()], [-1002])
+        self.assertEqual((await self.press(self.mother, 6, "jn:dely:-1002"))[0].count("حذف"), 0)
+        self.assertEqual(len(join.items()), 1)
+
+
+for _cls in (ForcedJoin, AdLimits, InternalButtons, NewUser, Phone, Flow, DisabledButtons, Commands, AutoColor, Formatting, Stages):
     for _name in [n for n in dir(ui.UiFlow) if n.startswith("test_")]:
         setattr(_cls, _name, None)
 

@@ -25,7 +25,7 @@ def date(ts):
     return core.jalali(ts) if ts else "—"
 
 
-ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:", "rc:")
+ADMIN_PREFIXES = ("adm:", "p:", "fin:", "gr:", "ta:", "bc:", "nt:", "ed:", "rc:", "jn:")
 MAIN_MENU = "🏠 منوی اصلی"
 
 
@@ -166,7 +166,12 @@ async def on_contact(update, ctx):
     phones.save(bot_id, uid, "+" + contact.phone_number.lstrip("+")[:20], consent=phones.required())
     await update.message.reply_text(tx.t("account.phone_saved"), reply_markup=b.menu(bot_id, uid))
     if first:
-        return await b.greet(update, ctx, after_phone=True)
+        await b.greet(update, ctx, after_phone=True)
+        import sarfix_join as join
+        rows = [] if join.exempt(uid) else await join.missing(uid)
+        if rows:
+            await join.prompt(update, rows)
+        return
     await show(update, *account_view(bot_id, uid))
 
 
@@ -291,7 +296,7 @@ async def addadmin_cmd(update, ctx):
 
 
 # ---------------- گزارش عملیات ----------------
-ACTIONS = {"button_off": "غیرفعال‌کردن دکمه", "flow": "پیام مرحله‌ای", "color_auto": "رنگ‌آمیزی خودکار", "command_off": "حذف دستور از منو", "command_on": "برگرداندن دستور به منو", "button_on": "فعال‌کردن دکمه", 
+ACTIONS = {"join": "عضویت اجباری", "button_off": "غیرفعال‌کردن دکمه", "flow": "پیام مرحله‌ای", "color_auto": "رنگ‌آمیزی خودکار", "command_off": "حذف دستور از منو", "command_on": "برگرداندن دستور به منو", "button_on": "فعال‌کردن دکمه", 
     "text": "تغییر متن", "menu": "تغییر چیدمان",
     "addplan": "ساخت پلن", "setplan": "ویرایش پلن", "plan_deleted": "حذف پلن", "adjust": "اصلاح کیف پول",
     "agent": "وضعیت نماینده", "agent_percent": "درصد نماینده", "backup": "پشتیبان‌گیری", "ban": "مسدودی ربات",

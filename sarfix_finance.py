@@ -75,7 +75,7 @@ def ledger_lines(rows):
 
 async def ask(update, ctx, state, text, cancel, extra=()):
     ctx.user_data["ask"] = state
-    title = "✖️ انصراف" if cancel.startswith(("fin:", "p:", "adm:", "gr:", "ta:", "bc:")) else tx.t("btn.cancel_input")
+    title = "✖️ انصراف" if cancel.startswith(("fin:", "p:", "adm:", "gr:", "ta:", "bc:", "jn:")) else tx.t("btn.cancel_input")
     await show(update, text, [*extra, back(cancel, title)])
 
 

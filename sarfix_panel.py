@@ -51,6 +51,7 @@ def home_buttons(uid):
         (may("tickets.manage"), "🎫 تیکت‌ها", "ta:home"),
         (may("broadcast.send"), "📢 پیام همگانی", "bc:home"),
         (may("settings.manage"), "🔔 اعلان‌ها", "nt:home"),
+        (may("settings.manage"), "📣 عضویت اجباری", "jn:home"),
         (may("bots.view", "bots.manage"), "🤖 ربات‌ها", "p:bots:0"),
         (may("finance.view", "plans.manage"), "💳 مالی و اشتراک", "fin:home"),
         (may("plans.manage", "agents.manage", "settings.manage", "finance.approve"), "🌱 کد و نمایندگان", "gr:home"),
