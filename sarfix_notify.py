@@ -15,6 +15,14 @@ SOON = 3 * DAY
 
 
 async def receipt(purchase_id):
+    """رسید خرید و سپس پیام‌های مرحله‌ای «پس از خرید»."""
+    await _receipt(purchase_id)
+    import sarfix_flows as flows
+    row = b.STORE.one("SELECT bot_id, user_id FROM purchases WHERE id = ?", purchase_id)
+    await flows.start("after_purchase", row["bot_id"], row["user_id"])
+
+
+async def _receipt(purchase_id):
     p = b.STORE.one("SELECT x.*, s.expires_at, pl.title FROM purchases x JOIN subscriptions s ON s.id = x.sub_id "
                     "JOIN plans pl ON pl.id = x.plan_id WHERE x.id = ?", purchase_id)
     renewal = b.STORE.one("SELECT 1 FROM purchases WHERE bot_id = ? AND user_id = ? AND plan_id = ? AND id < ? "

@@ -96,6 +96,11 @@ class Platform(core.Store):
         self.db.execute("INSERT OR IGNORE INTO users (bot_id, user_id, referrer_id, created_at) VALUES (?,?,?,?)",
                         (bot_id, user_id, referrer_id, int(time.time())))
 
+    def first_start(self, bot_id, user_id):
+        """فقط یک بار برای هر کاربرِ هر ربات True می‌دهد."""
+        return self.db.execute("UPDATE users SET started_at = ? WHERE bot_id = ? AND user_id = ? AND started_at IS NULL",
+                               (int(time.time()), bot_id, user_id)).rowcount == 1
+
     # ---------- حساب کاربر ----------
     def touch(self, bot_id, user_id, first_name, username):
         self.db.execute("UPDATE users SET first_name = ?, username = ?, last_seen = ? "

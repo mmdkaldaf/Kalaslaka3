@@ -20,6 +20,7 @@ import sarfix_off as off
 import sarfix_texts as tx
 import sarfix_config as config
 import sarfix_core as core
+import sarfix_flows as flows
 import sarfix_format as formatting
 import sarfix_migrations as migrations
 import sarfix_users as users
@@ -249,7 +250,50 @@ class Formatting(Flow):
         formatting.render(marked[:6])  # متن بریده‌شده خطا نمی‌دهد
 
 
-for _cls in (Flow, DisabledButtons, Commands, AutoColor, Formatting):
+class Stages(Flow):
+    def texts(self, since, chat):
+        return [p.get("text", "") for _, n, p in base.FakeTelegram.calls[since:]
+                if n == "sendMessage" and str(p.get("chat_id")) == str(chat)]
+
+    async def test_add_edit_delete_and_run_a_conversation(self):
+        owner = config.OWNER_ID
+        for kind, text in ((1, "اسمت چیست؟"), (0, "ممنون"), (0, "اضافی")):
+            await self.press(self.mother, owner, f"ed:fa:first_start:{kind}")
+            await self.say(self.mother, owner, text)
+        await self.press(self.mother, owner, "ed:fe:first_start:1")
+        await self.say(self.mother, owner, "خیلی ممنون")
+        await self.press(self.mother, owner, "ed:fd:first_start:2")
+        await self.press(self.mother, owner, "ed:fy:first_start:2")
+        self.assertEqual([s["text"] for s in flows.load("first_start")["steps"]], ["اسمت چیست؟", "خیلی ممنون"])
+
+        start = len(base.FakeTelegram.calls)
+        await self.say(self.mother, 5, "/start")
+        self.assertIn("اسمت چیست؟", self.texts(start, 5))
+        await self.say(self.mother, 5, "علی")
+        self.assertIn("خیلی ممنون", self.texts(start, 5))
+        report = self.texts(start, owner)[-1]
+        self.assertIn("اسمت چیست؟", report)
+        self.assertIn("علی", report)
+
+        start = len(base.FakeTelegram.calls)
+        await self.say(self.mother, 5, "/start")  # فقط اولین بار
+        self.assertNotIn("اسمت چیست؟", self.texts(start, 5))
+
+    async def test_message_steps_continue_by_button_and_can_be_turned_off(self):
+        flows.save(1, "every_start", {"on": True, "steps": [{"text": "یک", "ask": False}, {"text": "دو", "ask": False}]})
+        start = len(base.FakeTelegram.calls)
+        await self.say(self.mother, 5, "/start")
+        self.assertIn("یک", self.texts(start, 5))
+        self.assertNotIn("دو", self.texts(start, 5))
+        await self.press(self.mother, 5, "fl:every_start:1")
+        self.assertIn("دو", self.texts(start, 5))
+        await self.press(self.mother, config.OWNER_ID, "ed:fo:every_start")
+        start = len(base.FakeTelegram.calls)
+        await self.say(self.mother, 5, "/start")
+        self.assertNotIn("یک", self.texts(start, 5))
+
+
+for _cls in (Flow, DisabledButtons, Commands, AutoColor, Formatting, Stages):
     for _name in [n for n in dir(ui.UiFlow) if n.startswith("test_")]:
         setattr(_cls, _name, None)
 

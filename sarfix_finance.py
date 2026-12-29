@@ -477,6 +477,9 @@ async def decide(actor, table, rid, approve, reason=""):
     await b.alert(event, r["bot_id"], r["user_id"], f"{'شارژ کیف پول' if table == 'topups' else 'برداشت'} "
                                              f"{b.money(r['amount'])} {'تأیید' if approve else 'رد'} شد."
                                              + (f"\nدلیل: {reason}" if reason else ""))
+    if event == "topup_ok":
+        import sarfix_flows as flows
+        await flows.start("after_topup", r["bot_id"], r["user_id"])
     if reason:
         b.STORE.audit(actor, "topup_reason", f"{rid} {reason}")
 

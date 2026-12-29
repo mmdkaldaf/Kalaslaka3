@@ -347,7 +347,7 @@ class UpgradeV9(unittest.TestCase):
         old.db.execute("INSERT INTO blocks (bot_id, user_id) VALUES (-1, 7)")
         old.db.close()
         s = platform.Platform(path)
-        self.assertEqual((version(path), version(path + ".before-v13")), (13, 8))
+        self.assertEqual((version(path), version(path + ".before-v14")), (14, 8))
         self.assertTrue(s.is_blocked(0, 7))
         s.db.execute("INSERT OR IGNORE INTO blocks (bot_id, user_id) VALUES (-1, 8)")  # دستور نسخه‌ی قبل
         self.assertTrue(s.is_blocked(0, 8))

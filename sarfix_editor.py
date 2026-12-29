@@ -8,6 +8,7 @@ import sarfix_colors as colors
 import sarfix_commands as cmds
 import sarfix_core as core
 import sarfix_finance as fin
+import sarfix_flows as flows
 import sarfix_format as formatting
 import sarfix_off as off
 import sarfix_texts as tx
@@ -46,7 +47,8 @@ def home_view():
     buttons += [[Btn("🧩 ترتیب و نمایش دکمه‌ها", callback_data="ed:m")],
                 [Btn("🎨 رنگ دکمه‌ها", callback_data="ed:cl"), Btn("🪄 رنگ‌آمیزی خودکار", callback_data="ed:au")],
                 [Btn("⛔️ دکمه‌های غیرفعال", callback_data="ed:ol")],
-                [Btn("⌨️ دستورهای منوی /", callback_data="ed:cm")], back("adm:home")]
+                [Btn("⌨️ دستورهای منوی /", callback_data="ed:cm"), Btn("💬 پیام مرحله‌ای", callback_data="ed:fl")],
+                back("adm:home")]
     return ("✏️ متن‌ها و دکمه‌ها\nیک دسته را انتخاب کن. موردهای تغییرکرده با ✳️ نشان داده می‌شوند.\n"
             "متن‌ها برای ربات مادر و ربات‌های فرزند مشترک‌اند."), buttons
 
@@ -220,6 +222,79 @@ def commands_view():
             "چند دقیقه دیرتر تازه کند."), rows + [back("ed:home")]
 
 
+def flows_view():
+    buttons = []
+    for stage, title in flows.STAGES.items():
+        data = flows.load(stage)
+        mark = "⚪️" if not data["steps"] else "🟢" if data["on"] else "⏸"
+        buttons.append([Btn(f"{mark} {title} ({len(data['steps'])})", callback_data=f"ed:fs:{stage}")])
+    return ("💬 پیام و گفت‌وگوی مرحله‌ای\nبرای هر مرحله قدم بساز: «پیام» با دکمه‌ی ادامه، یا «سؤال» که منتظر جواب کاربر "
+            "می‌ماند. جواب‌ها برایت فرستاده می‌شوند."), buttons + [back("ed:home")]
+
+
+def flow_view(stage):
+    data = flows.load(stage)
+    buttons = []
+    for i, step in enumerate(data["steps"]):
+        label = formatting.plain(step["text"]).replace("\n", " ")[:25]
+        buttons.append([Btn(f"✏️ {i + 1}. {label}", callback_data=f"ed:fe:{stage}:{i}"),
+                        Btn("❔ سؤال" if step["ask"] else "💬 پیام", callback_data=f"ed:ft:{stage}:{i}"),
+                        Btn("🗑", callback_data=f"ed:fd:{stage}:{i}")])
+    buttons.append([Btn("➕ پیام", callback_data=f"ed:fa:{stage}:0"),
+                    Btn("➕ سؤال", callback_data=f"ed:fa:{stage}:1")])
+    if data["steps"]:
+        buttons.append([Btn("⏸ خاموش کن" if data["on"] else "▶️ روشن کن", callback_data=f"ed:fo:{stage}"),
+                        Btn("👁 امتحان روی خودم", callback_data=f"ed:fp:{stage}")])
+    state = "روشن" if data["on"] else "خاموش"
+    return (f"💬 {flows.STAGES[stage]} — {state}\nقدم‌ها به ترتیب فرستاده می‌شوند. با زدن «پیام/سؤال» نوع قدم عوض "
+            "می‌شود."), buttons + [back("ed:fl")]
+
+
+def step_of(stage, index):
+    data = flows.load(stage)
+    if not 0 <= index < len(data["steps"]):
+        raise core.UserError("این قدم دیگر وجود ندارد.")
+    return data
+
+
+async def on_flow(update, ctx, actor, action, args):
+    if action == "fl":
+        return flows_view()
+    stage = args[0]
+    if stage not in flows.STAGES:
+        raise core.UserError("مرحله‌ی ناشناخته")
+    index = int(args[1]) if len(args) > 1 else 0
+    if action == "fa":
+        if len(flows.load(stage)["steps"]) >= flows.MAX_STEPS:
+            raise core.UserError(f"هر مرحله حداکثر {flows.MAX_STEPS} قدم دارد.")
+        await ask(update, ctx, ("e_flow", f"{stage}:-1:{index}"),
+                  "متن سؤال را بفرست." if index else "متن پیام را بفرست.", f"ed:fs:{stage}")
+        return None
+    if action == "fe":
+        step = step_of(stage, index)["steps"][index]
+        await ask(update, ctx, ("e_flow", f"{stage}:{index}:{int(step['ask'])}"),
+                  f"متن فعلی:\n{step['text'][:2500]}\n\nمتن تازه را بفرست.", f"ed:fs:{stage}")
+        return None
+    if action == "fd":
+        step_of(stage, index)
+        return (f"قدم {index + 1} حذف شود؟",
+                [[Btn("✅ بله", callback_data=f"ed:fy:{stage}:{index}")], back(f"ed:fs:{stage}", "✖️ انصراف")])
+    if action == "fp":
+        await update.callback_query.answer()
+        await flows.start(stage, 0, actor)
+        return None
+    data = flows.load(stage) if action in ("fs", "fo") else step_of(stage, index)
+    if action == "fy":
+        del data["steps"][index]
+    elif action == "ft":
+        data["steps"][index]["ask"] = not data["steps"][index]["ask"]
+    elif action == "fo":
+        data["on"] = not data["on"]
+    if action != "fs":
+        flows.save(actor, stage, data)
+    return flow_view(stage)
+
+
 def change_menu(actor, name, action, index):
     order = tx.layout(name)
     if not 0 <= index < len(order):
@@ -293,6 +368,10 @@ async def on_editor(update, ctx):
             view = key_view(key)
         elif action == "m":
             view = menus_view()
+        elif action in ("fl", "fs", "fa", "fe", "fd", "fy", "ft", "fo", "fp"):
+            view = await on_flow(update, ctx, actor, action, args)
+            if view is None:
+                return
         elif action in ("au", "auy", "aun"):
             if action != "au":
                 colors.set_auto(actor, action == "auy")
@@ -377,6 +456,19 @@ async def on_input(update, ctx, state):
         raise core.UserError("مجوز این کار را نداری.")
     value = update.message.text.strip()
     marked = formatting.capture(update.message.text, update.message.entities)
+    if state[0] == "e_flow":
+        stage, index, is_ask = key.split(":")
+        if not 0 < len(value) <= tx.MAX_TEXT:
+            ctx.user_data["ask"] = state
+            raise core.UserError(f"متن باید بین ۱ تا {tx.MAX_TEXT} حرف باشد. دوباره بفرست.")
+        data, index = flows.load(stage), int(index)
+        if index < 0:
+            data["steps"].append({"text": marked, "ask": is_ask == "1"})
+        else:
+            step_of(stage, index)
+            data["steps"][index]["text"] = marked
+        flows.save(uid, stage, data)
+        return await show(update, *flow_view(stage))
     if state[0] == "e_off":
         ctx.user_data["off_label"] = value[:60]
         return await show(update, *off_view(ctx, "="))

@@ -79,7 +79,7 @@ for _key, _label in (
         ("invite_link", "🎁 لینک دعوت"),
         ("ticket_new", "➕ ثبت تیکت"), ("tickets", "📋 تیکت‌های من"), ("tickets_open", "📂 باز"),
         ("tickets_closed", "🔒 بسته‌شده"), ("ticket_reply", "✍️ ارسال پیام"), ("ticket_close", "🔒 بستن تیکت"),
-        ("yes_close", "بله، بسته شود"), ("main_menu", "🏠 منوی اصلی"), ("next_step", "قدم بعد ▶️"),
+        ("yes_close", "بله، بسته شود"), ("flow_next", "ادامه ▶️"), ("flow_exit", "✖️ خروج"), ("main_menu", "🏠 منوی اصلی"), ("next_step", "قدم بعد ▶️"),
         ("prev_step", "◀️ قدم قبل"), ("bot_off", "خاموش کردن"), ("bot_on", "روشن کردن"),
         ("new_bot", "➕ ساخت ربات تازه"), ("manage_bot", "⚙️ تنظیم همین ربات"), ("bot_name", "✏️ اسم"),
         ("bot_welcome", "👋 پیام خوش‌آمد"), ("bot_price", "💲 قیمت‌ها"), ("bot_delete", "🗑 حذف ربات"),

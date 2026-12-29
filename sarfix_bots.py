@@ -337,6 +337,9 @@ async def start(update, ctx):
     welcome = STORE.bot(bot_id)["welcome"] if bot_id else None
     await update.message.reply_text(welcome or tx.t("start.welcome"), reply_markup=menu(bot_id, uid))
     import sarfix_commands as cmds
+    import sarfix_flows as flows
+    first = STORE.first_start(bot_id, uid)
+    await flows.start("first_start" if first and flows.load("first_start")["steps"] else "every_start", bot_id, uid)
     if uid in cmds.privileged(bot_id):  # منوی «/» مدیر پیش از اولین /start قابل تنظیم نیست
         await cmds.sync_chat(ctx.application, bot_id, uid)
 
@@ -427,6 +430,9 @@ async def on_text(update, ctx):
     if ask and ask[0].startswith("bot_"):  # توکن، اسم، خوش‌آمد و قیمت ربات
         import sarfix_mybots as mine
         return await mine.on_input(update, ctx, ask)
+    if ask and ask[0] == "flow":
+        import sarfix_flows as flows
+        return await flows.answer(update, ctx, ask)
     if ask and ask[0].startswith("e_"):  # متن تازه ممکن است لینک داشته باشد
         import sarfix_editor as editor
         return await editor.on_input(update, ctx, ask)
@@ -815,6 +821,7 @@ def add_handlers(application, bot_id):
     import sarfix_mybots as mine
     import sarfix_search as search
     import sarfix_off as off
+    import sarfix_flows as flows
     application.bot_data["tenant"] = bot_id
     priv = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
     commands = {
@@ -847,7 +854,7 @@ def add_handlers(application, bot_id):
                         (r"^bc:", broadcast.on_broadcast), (r"^nt:", notices.on_notices), (r"^cancel:", on_cancel_button),
                         (r"^rep:", on_report), (r"^dl:", downloads.on_download), (r"^(mb|tog):", mine.on_button),
                         (r"^acc:", users.on_account), (r"^adm:", users.on_admin), (r"^ed:", editor.on_editor),
-                        (r"^tut:", tutorial.on_tutorial), (r"^(home$|m:)", tutorial.on_home)):
+                        (r"^tut:", tutorial.on_tutorial), (r"^fl:", flows.on_button), (r"^(home$|m:)", tutorial.on_home)):
         application.add_handler(CallbackQueryHandler(fn, pattern=pattern))
     application.add_error_handler(on_error)
     for name, fn in buttons.items():

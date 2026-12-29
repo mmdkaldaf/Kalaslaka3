@@ -226,7 +226,13 @@ DROP TABLE IF EXISTS reader_flood;
 DROP TABLE IF EXISTS readers;
 """
 
-MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13]
+# زمان اولین /start؛ کاربران فعلی «قبلاً شروع‌کرده» حساب می‌شوند. فقط ستون‌های تازه.
+V14 = """
+ALTER TABLE users ADD COLUMN started_at INTEGER;
+UPDATE users SET started_at = created_at;
+"""
+
+MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14]
 
 
 def _has_data(db):
