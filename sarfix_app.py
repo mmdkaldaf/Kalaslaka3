@@ -18,6 +18,7 @@ if __name__ == "__main__":  # پیش از خواندن تنظیمات و باز�
 import reader_setup_bot as rs
 import sarfix_core as core
 import sarfix_platform as platform
+import sarfix_remote as remote
 import sarfix_stream as stream
 
 log = logging.getLogger("sarfix")
@@ -39,6 +40,7 @@ class Cfg:
     max_concurrent = int(os.environ.get("MAX_CONCURRENT", "3"))
     open_public = os.environ.get("OPEN_TO_PUBLIC", "0") == "1"
     allowed = {rs.OWNER_ID} | {int(x) for x in os.environ.get("ALLOWED_IDS", "").split(",") if x.strip().isdigit()}
+    save_to_disk = os.environ.get("SAVE_TO_DISK", "0") == "1"   # پیش‌فرض: Stream بدون دیسک
     unknown_size = 10 * 1024 ** 2
     secret = hmac.new(hashlib.sha256((rs.KEY or "no-key").encode()).digest(), b"sarfix-links", hashlib.sha256).digest()
 
@@ -258,6 +260,9 @@ async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None,
                 store.set_job(job_id, link_id=lid)
             return store.link(lid)
 
+        keep = bool(store.limit("save_to_disk", cfg))
+        if not keep and not exact:  # بدون حجم دقیق، Content-Length و Range ممکن نیست
+            raise UserError("تلگرام حجم این فایل را اعلام نکرده و لینک مستقیم ممکن نیست.")
         job = store.job(job_id) if job_id else None
         row = store.link(job["link_id"]) if job and job["link_id"] else None
         if row:
@@ -265,10 +270,23 @@ async def process_link(info, uid, cfg, store, reader_cm, resolve, progress=None,
                 raise UserError("این لینک دیگر معتبر نیست؛ پیام را دوباره بفرست.")
         else:
             old = store.reusable_link(bot_id, uid, path, scope, chat_id)
-            if old and (old["state"] == "fetching" or file_ready(path, old["size"])):
+            if old and (old["state"] == "fetching" or file_ready(path, old["size"])
+                        or not keep and old["state"] == "ready"):
                 if job_id:  # لینک زنده‌ی همین کاربر برای همین فایل: سهمیه دوباره کم نمی‌شود
                     store.set_job(job_id, link_id=old["id"])
                 return result(old)
+
+        if not keep:  # چیزی دریافت نمی‌شود: لینک همین الان آماده است و سهمیه همین‌جا کسر می‌شود
+            usage = store.begin_usage(bot_id, uid, size, cfg, job_id)
+            try:
+                with store.tx():
+                    row = row or new_link_row("ready", size)
+                    usage.commit(size)
+                    store.set_link(row["id"], state="ready")
+            except BaseException:
+                usage.release()
+                raise
+            return result(store.link(row["id"]))
 
         ready = file_ready(path, size if exact else None)
         fetch = None if ready else stream.FETCHES.get(path)
@@ -385,17 +403,122 @@ async def handle_dl(request: web.Request):
         raise web.HTTPGone(text="این لینک در دسترس نیست.")
     if row and row["state"] == "failed":
         raise web.HTTPGone(text=FAILED)
-    present = bool(row) and (row["state"] == "fetching" or os.path.exists(row["path"]))
-    nbytes = requested_bytes(request, row) if present and request.method != "HEAD" else 0
-    row, err = STORE.claim_download(th, bool(row) and nbytes == row["size"], nbytes=nbytes,
-                                    client=request.headers.get("X-Real-IP") or request.remote or "")
-    if err in GONE:
-        raise web.HTTPGone(text=GONE[err])
-    if err or not present:
+    if not row:
         raise web.HTTPNotFound()
-    if request.method != "HEAD":
-        STORE.set_link(row["id"], opened=1)
     link_id, started = row["id"], time.monotonic()
+    # فایلِ روی دیسک (حالت ذخیره) از دیسک؛ بقیه مستقیم از تلگرام
+    local = (file_ready(row["path"], row["size"]) if row["state"] == "ready" else
+             row["path"] in stream.FETCHES or bool(STORE.limit("save_to_disk", CFG)))
+    nbytes = requested_bytes(request, row) if request.method != "HEAD" else 0
+    source = chunk = None
+    try:
+        if not local and nbytes and STORE.live_link(link_id):
+            # پیش از شمردن دریافت، تا خطای تلگرام از سقف دفعات کاربر کم نکند
+            source, chunk = await open_source(request, row)
+        row, err = STORE.claim_download(th, nbytes == row["size"], nbytes=nbytes,
+                                        client=request.headers.get("X-Real-IP") or request.remote or "")
+        if err in GONE:
+            raise web.HTTPGone(text=GONE[err])
+        if err:
+            raise web.HTTPNotFound()
+        if request.method != "HEAD":
+            STORE.set_link(link_id, opened=1)
+        return await send_file(request, link_id, row, local, source, chunk, started)
+    finally:
+        if source:
+            remote.ACTIVE[link_id] -= 1
+            if not remote.ACTIVE[link_id]:
+                del remote.ACTIVE[link_id]
+            await source.close()
+
+
+def allowed_now(link_id):
+    """ردیف لینک اگر ابطال، مسدودی یا لغو مجوز کانال جلوی ارسال را نگرفته باشد."""
+    now = STORE.link(link_id)
+    if not now or now["state"] == "failed" or now["revoked"] or link_closed(now):
+        return None
+    owner = now["bot_id"] == 0 and now["user_id"] == rs.OWNER_ID
+    if now["chat_id"] and not (owner or STORE.is_granted(now["chat_id"], now["bot_id"])):
+        return None
+    return now
+
+
+async def open_source(request, row):
+    """اتصال به تلگرام و گرفتن تکه‌ی اول پیش از فرستادن سرآیندها، تا خطا کد HTTP درست داشته باشد."""
+    link_id = row["id"]
+    if not allowed_now(link_id):
+        raise web.HTTPGone(text="این لینک در دسترس نیست.")
+    if remote.busy(link_id):
+        raise web.HTTPServiceUnavailable(text="اتصال هم‌زمان زیاد است؛ کمی بعد دوباره امتحان کن.",
+                                         headers={"Retry-After": "10"})
+    offset = stream.byte_range(request, row)[1]
+    source = remote.Source(lambda: telegram_media(row), row["size"], offset)
+    remote.ACTIVE[link_id] = remote.ACTIVE.get(link_id, 0) + 1
+    ok = False
+    try:
+        chunk = await source.read()
+        ok = True
+        return source, chunk
+    except remote.Gone as e:
+        raise web.HTTPGone(text=str(e))
+    except (rs.NoAccess, ChannelPrivateError):
+        raise web.HTTPGone(text="Reader دیگر به این کانال دسترسی ندارد.")
+    except Exception as e:  # فقط نوع خطا
+        log.warning("link %s: telegram read failed: %s", link_id, type(e).__name__)
+        raise web.HTTPServiceUnavailable(text="دریافت از تلگرام فعلاً ممکن نیست؛ کمی بعد دوباره امتحان کن.",
+                                         headers={"Retry-After": "30"})
+    finally:
+        if not ok:
+            remote.ACTIVE[link_id] -= 1
+            if not remote.ACTIVE[link_id]:
+                del remote.ACTIVE[link_id]
+            await source.close()
+
+
+@asynccontextmanager
+async def telegram_media(row):
+    """(client, msg) برای منبع لینک. پیام هر بار دوباره خوانده می‌شود (file reference تازه) و بررسی‌های
+    محافظت‌شده بودن و یکی بودن فایل تکرار می‌شوند."""
+    import sarfix_bots as bots
+    import sarfix_downloads as downloads
+    job = STORE.link_source(row["id"])
+    if not job:
+        raise remote.Gone("منبع این فایل دیگر پیدا نمی‌شود؛ پیام را دوباره برای ربات بفرست.")
+    info, bot_id, uid = downloads.info_of(job), row["bot_id"], row["user_id"]
+    async with AsyncExitStack() as held:
+        ent = None
+        if info.get("file"):
+            client = await held.enter_async_context(bots.bot_reader(bot_id))
+            msg = await client.get_messages(None, ids=info["msg_id"])
+            if msg is not None and getattr(msg.peer_id, "user_id", None) != uid:
+                msg = None
+        else:
+            labels = [x for x in rs.load() if not STORE.reader_disabled(x)]
+            if not labels:
+                raise ConnectionError("no active reader")
+            first = labels.index(pick_label(labels))
+            order = labels[first:] + labels[:first]
+            for i, label in enumerate(order):
+                try:
+                    client = await held.enter_async_context(rs.reader(label))
+                    ent = await rs._resolve(client, info)
+                    msg = await client.get_messages(ent, ids=info["msg_id"])
+                    break
+                except (rs.NoAccess, ChannelPrivateError, RuntimeError, FloodWaitError, ConnectionError, KeyError):
+                    if i == len(order) - 1:
+                        raise
+            if not any(getattr(ent, k, False) for k in ("broadcast", "megagroup", "gigagroup")):
+                msg = None
+        if msg is None or not (msg.photo or msg.document) or not msg.file:
+            raise remote.Gone("پیام اصلی در تلگرام پاک شده یا در دسترس نیست.")
+        if getattr(ent, "noforwards", False) or getattr(msg, "noforwards", False):
+            raise remote.Gone(REASON_TEXT["protected"])
+        if file_key(info, msg, bot_id, uid) != os.path.basename(row["path"]):
+            raise remote.Gone("فایل این پیام عوض شده است؛ پیام را دوباره برای ربات بفرست.")
+        yield client, msg
+
+
+async def send_file(request, link_id, row, local, source, chunk, started):
 
     def refresh():
         """در حین دریافت: لغو، ابطال، مسدودی یا لغو مجوز کانال ارسال را متوقف می‌کند."""
@@ -410,6 +533,8 @@ async def handle_dl(request: web.Request):
     def sent(nbytes, ok):
         log_speed("link_transfer", nbytes, started, ok, link=link_id)
 
+    if not local:  # حذف پس از انقضا، دریافتِ در جریان را قطع نمی‌کند
+        return await stream.serve_remote(request, row, lambda: allowed_now(link_id), sent, source, chunk)
     return await stream.serve(request, row, refresh, sent)
 
 
@@ -419,12 +544,14 @@ def link_closed(row):
 
 
 def sweep():
-    """لینک‌های منقضی و باطل و فایل‌های بی‌صاحب حذف می‌شوند. خروجی: (تعداد لینک، تعداد فایل بی‌صاحب)."""
+    """لینک‌های منقضی و باطل و فایل‌های بی‌صاحب (فقط در files_dir، نه دیتابیس و Session) حذف می‌شوند. خروجی: (تعداد لینک، تعداد فایل بی‌صاحب)."""
     expired = STORE.expired_links()
     for row in expired:
         purge(row)
     keep = set()
-    for r in STORE.q("SELECT path, state FROM links WHERE deleted = 0 AND state != 'failed'"):
+    # در حالت Stream هیچ فایلی نگه داشته نمی‌شود؛ دانلودهای کامل و ناقص قبلی هم پاک می‌شوند
+    disk = bool(STORE.limit("save_to_disk", CFG))
+    for r in STORE.q("SELECT path, state FROM links WHERE deleted = 0 AND state != 'failed'") if disk else ():
         path = os.path.abspath(r["path"])
         keep.add(path)
         if r["state"] == "fetching":  # بین دو تلاش، فایل ناتمام هنوز لازم است

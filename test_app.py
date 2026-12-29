@@ -4,7 +4,8 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace as NS
 
 _tmp = tempfile.mkdtemp()
-os.environ.update(BOT_TOKEN="1:test", OWNER_ID="1", API_ID="1", API_HASH="x",
+# تست‌های موجود مسیر «ذخیره روی دیسک» را می‌سنجند؛ حالت پیش‌فرض Stream در test_remote.py است
+os.environ.update(BOT_TOKEN="1:test", OWNER_ID="1", API_ID="1", API_HASH="x", SAVE_TO_DISK="1",
                   TOKEN_ENCRYPTION_KEY="A" * 43 + "=", PUBLIC_BASE_URL="http://placeholder")
 os.chdir(_tmp)
 
