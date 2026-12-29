@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""SARFIX — ارسال فایل به کاربر با پشتیبانی Range.
+"""SARFIX — ارسال فایل به کاربر.
 
-حالت پیش‌فرض (serve_remote): مستقیم از تلگرام، بدون ذخیره روی دیسک (sarfix_remote).
-حالت ذخیره روی دیسک (serve، تنظیم save_to_disk): یک دریافت مشترک از تلگرام برای هر فایل و ارسال هم‌زمان از همان
-فایلِ در حال رشد. فایل در حال دریافت `<path>.part` است و فقط پس از کامل شدن با rename به `<path>` می‌رسد. وضعیت هر لینک
+حالت پیش‌فرض `relay` است: قطعه‌ها از تلگرام خوانده و همان لحظه فرستاده می‌شوند، بدون دیسک.
+
+حالت اختیاری ذخیره روی دیسک (`serve`): یک دریافت مشترک برای هر فایل و ارسال هم‌زمان از همان فایلِ در حال رشد.
+فایل در حال دریافت `<path>.part` است و فقط پس از کامل شدن با rename به `<path>` می‌رسد. وضعیت هر لینک
 (fetching / ready / failed) در دیتابیس است؛ تا وقتی ready نشده، آخرین بایت فرستاده نمی‌شود، پس دریافت
 ناقص هیچ‌وقت به‌عنوان فایل کامل به کاربر نمی‌رسد."""
 import os, time, asyncio, logging, mimetypes
@@ -17,6 +18,7 @@ CHUNK = 256 * 1024
 POLL = 0.2          # ثانیه؛ انتظار برای رشد فایل
 STALL = 600         # ثانیه بدون هیچ پیشرفت ← اتصال قطع می‌شود (کاربر بعداً ادامه می‌دهد)
 CLOSING = False     # هنگام خاموش شدن، ارسال‌های منتظر رها می‌شوند
+BACKOFF = 1         # ضریب مکث پیش از تلاش دوباره در relay؛ در تست‌ها کوچک می‌شود
 
 
 def part(path):
@@ -119,8 +121,8 @@ def _open(path):
     return None
 
 
-def _response(request, row):
-    """(پاسخ با سرآیندها، شروع، پایان). برای 416 پاسخ کامل است و بدنه ندارد."""
+async def _respond(request, row):
+    """سرآیندها را می‌فرستد. خروجی: (پاسخ، شروع، پایان)؛ شروع و پایان برابر یعنی بدنه‌ای نیست."""
     status, pos, stop = byte_range(request, row)
     name = row["filename"]
     headers = {
@@ -136,59 +138,72 @@ def _response(request, row):
         headers["Content-Range"] = f"bytes {pos}-{stop - 1}/{row['size']}"
     response = web.StreamResponse(status=status, headers=headers)
     response.content_length = stop - pos
+    await response.prepare(request)
+    if request.method == "HEAD":
+        return response, 0, 0
     return response, pos, stop
-
-
-def _finish(request, response, ok):
-    if not ok:  # با Content-Length ناقص بسته می‌شود تا مرورگر فایل را کامل حساب نکند
-        response.force_close()
-        if request.transport is not None:
-            request.transport.close()
-    return response
 
 
 def _connected(request):
     return request.transport is not None and not request.transport.is_closing()
 
 
-async def serve_remote(request, row, refresh, log, source, first_chunk):
-    """ارسال مستقیم از تلگرام (بدون دیسک). source از همان بایت شروع Range می‌خواند و first_chunk تکه‌ی
-    اولی است که پیش از فرستادن سرآیندها گرفته شده. برای HEAD و 416 هر دو None هستند."""
-    response, pos, stop = _response(request, row)
-    if response.status == 416:
+def _cut(request, response):
+    """با Content-Length ناقص بسته می‌شود تا مرورگر فایل را کامل حساب نکند."""
+    response.force_close()
+    if request.transport is not None:
+        request.transport.close()
+
+
+async def relay(request, row, source, refresh, log, retries):
+    """از تلگرام مستقیم به کاربر. source.chunks(offset) قطعه‌ها را می‌دهد؛ پس از خطای دریافت از همان بایت
+    ادامه می‌دهد. سرعت دریافت با سرعت کاربر تنظیم می‌شود، چون قطعه‌ی بعدی پس از ارسال قبلی خواسته می‌شود."""
+    response, pos, stop = await _respond(request, row)
+    if pos >= stop:
         return response
-    await response.prepare(request)
-    if request.method == "HEAD":
-        return response
-    first, chunk, ok = pos, first_chunk, False
+    first, chunks, tries, ok = pos, None, 0, False
     try:
-        while not CLOSING and _connected(request) and refresh() is not None:
+        while pos < stop and not CLOSING and _connected(request) and refresh() is not None:
+            try:
+                chunks = chunks or source.chunks(pos)
+                chunk = await anext(chunks, None)
+                if not chunk:
+                    raise ConnectionError("short file from Telegram")
+            except Exception as e:
+                tries += 1
+                source.broken()
+                if chunks:
+                    await chunks.aclose()
+                    chunks = None
+                await source.close()
+                if tries > retries:
+                    logging.getLogger("sarfix.relay").warning("link %s stopped: %s", row["id"], type(e).__name__)
+                    break
+                await asyncio.sleep(min(2 ** tries, 10) * BACKOFF)
+                continue
             chunk = chunk[:stop - pos]
-            async with asyncio.timeout(STALL):  # کاربری که نمی‌خواند اتصال تلگرام را نگه ندارد
-                await response.write(chunk)
+            await asyncio.wait_for(response.write(chunk), STALL)
             pos += len(chunk)
-            if pos >= stop:
-                ok = True
-                await response.write_eof()
-                break
-            chunk = await source.read()
-    except ConnectionError:  # کاربر قطع کرد، یا تلگرام پس از چند تلاش جواب نداد؛ با Range ادامه می‌دهد
+            tries = 0
+        ok = pos >= stop
+        if ok:
+            await response.write_eof()
+    except (ConnectionError, asyncio.TimeoutError):  # کاربر قطع کرد یا مدت‌ها چیزی نگرفت
         pass
-    except Exception as e:
-        logging.getLogger("sarfix.stream").warning("remote stream failed: %s", type(e).__name__)
     finally:
+        if chunks:
+            await chunks.aclose()
         log(pos - first, ok)
-    return _finish(request, response, ok)
+    if not ok:
+        _cut(request, response)
+    return response
 
 
 async def serve(request, row, refresh, log):
-    """ارسال از فایل روی دیسک. refresh() ردیف تازه‌ی لینک را می‌دهد، یا None اگر دیگر نباید ادامه داد.
+    """refresh() ردیف تازه‌ی لینک را می‌دهد، یا None اگر دیگر نباید ادامه داد.
     log(sent, ok) پس از ارسال بدنه."""
-    response, pos, stop = _response(request, row)
-    if response.status == 416:
-        return response
-    await response.prepare(request)
-    if request.method == "HEAD":
+    response, pos, stop = await _respond(request, row)
+    if pos >= stop:
         return response
     first, handle, moved, ok = pos, None, time.monotonic(), False
     try:
@@ -224,4 +239,6 @@ async def serve(request, row, refresh, log):
         if handle:
             handle.close()
         log(pos - first, ok)
-    return _finish(request, response, ok)
+    if not ok:
+        _cut(request, response)
+    return response

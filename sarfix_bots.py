@@ -947,6 +947,10 @@ async def post_init(application):
     deploy.STATE["mother"] = application
     STORE.recover(CFG.files_dir)
     STORE.recover_deliveries()
+    try:  # بدون ذخیره روی دیسک، فایل‌های مانده از قبل همین ابتدا پاک می‌شوند (دیتابیس و Sessionها نه)
+        log.info("startup cleanup: %s expired links, %s files removed", *app_core.sweep())
+    except Exception:
+        log.exception("startup cleanup failed")
     runner = web.AppRunner(app_core.make_web_app(), access_log=None)  # مسیر درخواست شامل توکن دانلود است
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", CFG.port).start()

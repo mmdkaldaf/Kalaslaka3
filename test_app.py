@@ -4,8 +4,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace as NS
 
 _tmp = tempfile.mkdtemp()
-# تست‌های موجود مسیر «ذخیره روی دیسک» را می‌سنجند؛ حالت پیش‌فرض Stream در test_remote.py است
-os.environ.update(BOT_TOKEN="1:test", OWNER_ID="1", API_ID="1", API_HASH="x", SAVE_TO_DISK="1",
+os.environ.update(BOT_TOKEN="1:test", OWNER_ID="1", API_ID="1", API_HASH="x",
                   TOKEN_ENCRYPTION_KEY="A" * 43 + "=", PUBLIC_BASE_URL="http://placeholder")
 os.chdir(_tmp)
 
@@ -54,6 +53,7 @@ def reset():
     """هر تست از صفر: فایل‌ها و لینک‌های تست قبلی دوباره استفاده نشوند."""
     a.STORE.db.execute("DELETE FROM quota")
     a.STORE.db.execute("DELETE FROM links")
+    a.STORE.set_setting("save_files", "1")  # این تست‌ها حالت ذخیره روی دیسک‌اند؛ پیش‌فرض در test_relay
     for entry in os.scandir(a.CFG.files_dir):
         os.remove(entry.path)
 
