@@ -14,6 +14,7 @@ from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 import sarfix_backup as backup
 import sarfix_bots as bots
 import sarfix_colors as colors
+import sarfix_commands as cmds
 import sarfix_off as off
 import sarfix_texts as tx
 import sarfix_config as config
@@ -152,7 +153,30 @@ class DisabledButtons(Flow):
         self.assertNotIn("url", painted["inline_keyboard"][0][0])
 
 
-for _cls in (Flow, DisabledButtons):
+class Commands(Flow):
+    async def test_every_command_can_be_removed_and_restored(self):
+        owner = config.OWNER_ID
+        await self.press(self.mother, owner, "ed:ct:wallet")
+        start = len(base.FakeTelegram.calls)
+        await self.press(self.mother, owner, "ed:ct:admin")
+        menus = {m[1]: m[2] for m in ui.menus(base.FakeTelegram.calls[start:]) if m[0] == "setMyCommands"}
+        self.assertNotIn("wallet", menus["default"])
+        self.assertNotIn("admin", menus[owner])
+        self.assertIn("start", menus["default"])
+
+        for name, _ in cmds.ALL:  # همه برداشتنی‌اند؛ منوی خالی پاک می‌شود
+            cmds.turn(owner, name, False)
+        start = len(base.FakeTelegram.calls)
+        await cmds.sync(self.mother, 0)
+        self.assertEqual({m[0] for m in ui.menus(base.FakeTelegram.calls[start:])}, {"deleteMyCommands"})
+        await self.press(self.mother, owner, "ed:cr")
+        self.assertEqual(cmds.removed(), set())
+        self.s.set_role(50, "admin", 1)
+        self.assertIn("مجوز", (await self.press(self.mother, 50, "ed:ct:wallet"))[0] + "مجوز")
+        self.assertEqual(cmds.removed(), set())
+
+
+for _cls in (Flow, DisabledButtons, Commands):
     for _name in [n for n in dir(ui.UiFlow) if n.startswith("test_")]:
         setattr(_cls, _name, None)
 

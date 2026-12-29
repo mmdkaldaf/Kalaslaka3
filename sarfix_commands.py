@@ -31,19 +31,39 @@ STAFF = (
     ("settings.manage", "setlog", "تاریخچه‌ی تنظیمات"), ("broadcast.send", "broadcast", "پیام همگانی"),
     ("system.backup", "backup", "پشتیبان‌گیری"))
 OWNER = (("addadmin", "افزودن مدیر"),)
+ALL = [(name, text) for name, text in USER + MOTHER_USER] + [(n, t) for _, n, t in STAFF] + list(OWNER)
+HIDDEN = "cmd:"  # کلید ui_texts دستوری که مالک از منو برداشته
+
+
+def removed():
+    return {r["key"][len(HIDDEN):] for r in b.STORE.q("SELECT key FROM ui_texts WHERE key LIKE ?", HIDDEN + "%")}
+
+
+def turn(actor, name, show):
+    b.STORE.set_ui_text(HIDDEN + name, None if show else "1", actor)
+    b.STORE.audit(actor, "command_on" if show else "command_off", name)
+
+
+def _visible(items):
+    gone = removed()
+    return [item for item in items if item[0] not in gone]
+
+
+def base_items(bot_id):
+    return _visible(list(USER) + ([] if bot_id else list(MOTHER_USER)))
 
 
 def commands_for(bot_id, uid):
     """دستورهایی که این کاربر در این ربات در منو می‌بیند."""
     items = list(USER)
     if bot_id:
-        return items
+        return _visible(items)
     items += MOTHER_USER
     if b.is_staff(uid):
         items += [(name, text) for need, name, text in STAFF if need is None or b.can(uid, need)]
     if uid == b.config.OWNER_ID:
         items += OWNER
-    return items
+    return _visible(items)
 
 
 def _bot_commands(items):
@@ -54,10 +74,10 @@ async def sync_chat(application, bot_id, uid):
     """منوی گفت‌وگوی یک نفر؛ اگر چیزی بیشتر از کاربر عادی ندارد، scope اختصاصی پاک می‌شود.
     خطا (مثلاً هنوز /start نزده) نادیده گرفته می‌شود و با /start بعدی دوباره تلاش می‌شود."""
     scope = BotCommandScopeChat(uid)
-    base = list(USER) + ([] if bot_id else list(MOTHER_USER))
+    base = base_items(bot_id)
     items = commands_for(bot_id, uid)
     try:
-        if items == base:
+        if items == base or not items:
             await application.bot.delete_my_commands(scope=scope)
         else:
             await application.bot.set_my_commands(_bot_commands(items), scope=scope)
@@ -75,12 +95,20 @@ def privileged(bot_id):
 
 async def sync(application, bot_id):
     """پیش‌فرض همه و سپس منوی اختصاصی افراد دارای دسترسی."""
-    base = _bot_commands(list(USER) + ([] if bot_id else list(MOTHER_USER)))
+    base = _bot_commands(base_items(bot_id))
     try:
         for scope in (BotCommandScopeDefault(), BotCommandScopeAllPrivateChats()):
-            await application.bot.set_my_commands(base, scope=scope)
+            if base:
+                await application.bot.set_my_commands(base, scope=scope)
+            else:
+                await application.bot.delete_my_commands(scope=scope)
     except TelegramError as e:
         log.warning("command menu not set: %s", type(e).__name__)
         return
     for uid in privileged(bot_id):
         await sync_chat(application, bot_id, uid)
+
+
+async def sync_all():
+    for bot_id, application in list(b.CHILDREN.items()):
+        await sync(application, bot_id)

@@ -5,6 +5,7 @@ from telegram import InlineKeyboardButton as Btn
 
 import sarfix_bots as b
 import sarfix_colors as colors
+import sarfix_commands as cmds
 import sarfix_core as core
 import sarfix_finance as fin
 import sarfix_off as off
@@ -43,7 +44,8 @@ def home_view():
     buttons = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     buttons += [[Btn("🧩 ترتیب و نمایش دکمه‌ها", callback_data="ed:m")],
                 [Btn("🎨 رنگ دکمه‌ها", callback_data="ed:cl")],
-                [Btn("⛔️ دکمه‌های غیرفعال", callback_data="ed:ol")], back("adm:home")]
+                [Btn("⛔️ دکمه‌های غیرفعال", callback_data="ed:ol")],
+                [Btn("⌨️ دستورهای منوی /", callback_data="ed:cm")], back("adm:home")]
     return ("✏️ متن‌ها و دکمه‌ها\nیک دسته را انتخاب کن. موردهای تغییرکرده با ✳️ نشان داده می‌شوند.\n"
             "متن‌ها برای ربات مادر و ربات‌های فرزند مشترک‌اند."), buttons
 
@@ -185,6 +187,16 @@ def target_of(ctx, target):
     return f"={ctx.user_data['off_label']}" if target == "=" else target
 
 
+def commands_view():
+    gone = cmds.removed()
+    buttons = [Btn(f"{'➖' if name in gone else '✅'} /{name}", callback_data=f"ed:ct:{name}") for name, _ in cmds.ALL]
+    rows = [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
+    rows.append([Btn("♻️ برگرداندن همه", callback_data="ed:cr")])
+    return ("⌨️ دستورهای منوی /\n✅ در منو است، ➖ برداشته شده. با زدن هر کدام برداشته یا برگردانده می‌شود.\n"
+            "این فقط فهرست منو را عوض می‌کند؛ اگر کسی دستور را بنویسد همچنان کار می‌کند. تلگرام ممکن است منو را "
+            "چند دقیقه دیرتر تازه کند."), rows + [back("ed:home")]
+
+
 def change_menu(actor, name, action, index):
     order = tx.layout(name)
     if not 0 <= index < len(order):
@@ -280,6 +292,16 @@ async def on_editor(update, ctx):
             colors.choose(actor, f"={ctx.user_data['color_label']}" if target == "=" else target,
                           style if style in colors.STYLES else "")
             view = color_view(ctx, target)
+        elif action in ("cm", "ct", "cr"):
+            if action != "cm":
+                gone = cmds.removed()
+                names = [n for n, _ in cmds.ALL]
+                if action == "ct" and args[0] not in names:
+                    raise core.UserError("دستور ناشناخته")
+                for name in ([args[0]] if action == "ct" else gone):
+                    cmds.turn(actor, name, name in gone)
+                await cmds.sync_all()
+            view = commands_view()
         elif action == "ol":
             view = offs_view()
         elif action == "o":
