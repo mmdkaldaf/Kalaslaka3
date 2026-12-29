@@ -232,6 +232,17 @@ class Relay(tp.Engine):
             await r.read()
         self.assertEqual((await self.get(url))[0], 410)
 
+    async def test_link_expiring_mid_transfer_still_finishes(self):
+        url = await self.url()
+        self.tg.gate = asyncio.Event()
+        r = await self.held(url)
+        self.s.db.execute("UPDATE links SET expires_at = 1")
+        a.sweep()
+        self.assertEqual(self.row()["deleted"], 1)
+        self.tg.gate.set()
+        self.assertEqual(await r.read(), DATA[STEP:])
+        self.assertIn((await self.get(url))[0], (404, 410))
+
     async def test_changed_media_is_refused(self):
         url = await self.url()
         self.tg.msg.document = NS(id=99)

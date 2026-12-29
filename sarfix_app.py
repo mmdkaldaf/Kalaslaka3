@@ -511,7 +511,8 @@ async def send_file(request, row, on_disk, source):
     def refresh():
         """در حین دریافت: لغو، ابطال، مسدودی یا لغو مجوز کانال ارسال را متوقف می‌کند."""
         now = STORE.link(link_id)
-        if not now or now["state"] == "failed" or now["revoked"] or now["deleted"] or link_closed(now):
+        # حذف پس از انقضا، دریافتِ بدون ذخیره‌ی در جریان را قطع نمی‌کند
+        if not now or now["state"] == "failed" or now["revoked"] or now["deleted"] and on_disk or link_closed(now):
             return None
         return now if granted(now) else None
 
