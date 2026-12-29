@@ -11,7 +11,7 @@ import sarfix_bots as b
 import sarfix_format as formatting
 import sarfix_texts as tx
 
-STAGES = {"first_start": "اولین ورود کاربر", "every_start": "هر بار /start",
+STAGES = {"first_start": "اولین ورود کاربر", "after_phone": "پس از تأیید شماره", "every_start": "هر بار /start",
           "after_link": "پس از دریافت لینک دانلود", "after_purchase": "پس از خرید پلن",
           "after_topup": "پس از تأیید شارژ کیف پول"}
 MAX_STEPS = 10

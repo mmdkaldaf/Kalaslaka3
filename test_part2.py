@@ -7,6 +7,7 @@ import test_platform as tp
 from telegram import Update
 import sarfix_app as a
 import sarfix_bots as bots
+import sarfix_phone as phones
 import sarfix_downloads as downloads
 
 FILES = {}  # (توکن، شماره‌ی پیام) -> پیام ساختگی MTProto
@@ -228,10 +229,12 @@ class Account(Bots):
         self.assertIn("خودت", await self.send(self.mother, 5, {"contact": {**contact, "user_id": 6}}))
         self.assertIsNone(self.s.user(0, 5)["phone"])
         out = await self.send(self.mother, 5, {"contact": {**contact, "user_id": 5}})
-        self.assertIn("+989121111111", out)
-        self.assertEqual(self.s.user(0, 5)["phone"], "+989121111111")
+        self.assertIn("تأیید شده", out)
+        self.assertNotIn("989121111111", out)
+        self.assertEqual(phones.number(5), "+989121111111")
+        self.assertIsNone(self.s.user(0, 5)["phone"])  # متن ساده ذخیره نمی‌شود
         await self.press(self.mother, 5, "acc:nophone")
-        self.assertIsNone(self.s.user(0, 5)["phone"])
+        self.assertIsNone(phones.number(5))
         self.assertIn("ثبت نشد", await self.say(self.mother, 5, "🏠 منوی اصلی"))
 
 

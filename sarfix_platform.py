@@ -98,7 +98,7 @@ class Platform(core.Store):
 
     def first_start(self, bot_id, user_id):
         """فقط یک بار برای هر کاربرِ هر ربات True می‌دهد."""
-        return self.db.execute("UPDATE users SET started_at = ? WHERE bot_id = ? AND user_id = ? AND started_at IS NULL",
+        return self.db.execute("UPDATE users SET greeted_at = ? WHERE bot_id = ? AND user_id = ? AND greeted_at IS NULL",
                                (int(time.time()), bot_id, user_id)).rowcount == 1
 
     # ---------- حساب کاربر ----------
@@ -106,9 +106,6 @@ class Platform(core.Store):
         self.db.execute("UPDATE users SET first_name = ?, username = ?, last_seen = ? "
                         "WHERE bot_id = ? AND user_id = ?",
                         ((first_name or "")[:64], username, int(time.time()), bot_id, user_id))
-
-    def set_phone(self, bot_id, user_id, phone):
-        self.db.execute("UPDATE users SET phone = ? WHERE bot_id = ? AND user_id = ?", (phone, bot_id, user_id))
 
     def account_counts(self, bot_id, user_id):
         """خرید پلن، فاکتور پرداخت‌شده (واریز تأییدشده) و زیرمجموعه."""

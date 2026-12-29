@@ -17,6 +17,7 @@ import sarfix_bots as bots
 import sarfix_colors as colors
 import sarfix_commands as cmds
 import sarfix_off as off
+import sarfix_phone as phones
 import sarfix_texts as tx
 import sarfix_config as config
 import sarfix_core as core
@@ -293,7 +294,59 @@ class Stages(Flow):
         self.assertNotIn("یک", self.texts(start, 5))
 
 
-for _cls in (Flow, DisabledButtons, Commands, AutoColor, Formatting, Stages):
+class Phone(Flow):
+    CONTACT = {"phone_number": "989121111111", "first_name": "u"}
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.s.set_setting("require_phone", "1")
+
+    async def contact(self, application, uid, owner):
+        self.n += 1
+        before = len(base.FakeTelegram.calls)
+        message = {"message_id": self.n, "date": 1, "chat": {"id": uid, "type": "private"},
+                   "from": {"id": uid, "is_bot": False, "first_name": "u"},
+                   "contact": {**self.CONTACT, "user_id": owner}}
+        await application.process_update(base.Update.de_json({"update_id": self.n, "message": message},
+                                                             application.bot))
+        return "\n".join(str(p.get("text", "")) for _, _, p in base.FakeTelegram.calls[before:])
+
+    async def test_nothing_works_before_sharing_own_number(self):
+        consent = tx.t("account.consent")
+        await self.say(self.mother, 9, "/start")
+        for text in ("/start ref9", "/wallet", tx.t("menu.wallet"), "سلام"):
+            self.assertEqual(await self.say(self.mother, 5, text), consent, text)
+        self.assertEqual((await self.press(self.mother, 5, "w:home"))[0].count(consent), 1)
+        self.assertIn("خودت", await self.contact(self.mother, 5, 6))
+        self.assertFalse(phones.verified(5))
+        out = await self.contact(self.mother, 5, 5)
+        self.assertIn(tx.t("start.welcome"), out)
+        row = self.s.user(0, 5)
+        self.assertIsNone(row["phone"])
+        self.assertNotIn("989121111111", row["phone_enc"])
+        self.assertTrue(row["consent_at"])
+        self.assertNotIn(consent, await self.say(self.mother, 5, "/wallet"))
+
+    async def test_only_owner_sees_the_number(self):
+        await self.say(self.mother, 5, "/start")
+        await self.contact(self.mother, 5, 5)
+        self.s.set_role(50, "super_admin", 1)
+        self.assertIn("+989121111111", (await self.press(self.mother, config.OWNER_ID, "adm:u:0:5"))[0])
+        text = (await self.press(self.mother, 50, "adm:u:0:5"))[0]
+        self.assertIn("شناسه: 5", text)
+        self.assertNotIn("989121111111", text)
+        self.assertNotIn("acc:nophone", (await self.press(self.mother, 5, "acc:me"))[1])
+
+    async def test_legacy_plain_numbers_are_encrypted_and_need_consent(self):
+        self.s.seen(0, 5)
+        self.s.db.execute("UPDATE users SET phone = '+98912' WHERE user_id = 5")
+        phones.encrypt_legacy()
+        self.assertIsNone(self.s.user(0, 5)["phone"])
+        self.assertEqual(phones.number(5), "+98912")
+        self.assertFalse(phones.verified(5))
+
+
+for _cls in (Phone, Flow, DisabledButtons, Commands, AutoColor, Formatting, Stages):
     for _name in [n for n in dir(ui.UiFlow) if n.startswith("test_")]:
         setattr(_cls, _name, None)
 

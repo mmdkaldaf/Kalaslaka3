@@ -474,6 +474,7 @@ class BotFlow(unittest.IsolatedAsyncioTestCase):
         bots._hits.clear()
         relay._found.clear()
         self.s.set_setting("open_public", "1")
+        self.s.set_setting("require_phone", "0")  # تأیید شماره تست جدا دارد
         self.mother = bots.build(config.BOT_TOKEN, 0)
         await self.mother.initialize()
         bots.CHILDREN[0] = self.mother

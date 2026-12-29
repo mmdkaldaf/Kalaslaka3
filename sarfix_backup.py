@@ -150,6 +150,8 @@ def settle(b):
         b.app_core.fail_link(job["link_id"])
     b.STORE.db.execute("UPDATE deliveries SET status = 'cancelled' WHERE status IN ('pending','sending')")
     b.STORE.recover(b.CFG.files_dir)
+    import sarfix_phone
+    sarfix_phone.encrypt_legacy()
 
 
 # ---------------- تلگرام ----------------

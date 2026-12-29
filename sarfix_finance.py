@@ -224,8 +224,6 @@ def receipt_caption(r):
     lines = [f"💳 رسید شارژ #{r['id']}", f"مبلغ: {b.money(r['amount'])}",
              f"کاربر: {(u and u['first_name']) or '—'}" + (f" (@{u['username']})" if u and u["username"] else ""),
              f"شناسه: {r['user_id']}"]
-    if u and u["phone"]:
-        lines.append(f"تلفن: {u['phone']}")
     if r["bot_id"]:
         lines.append(f"ربات: @{b.STORE.bot(r['bot_id'])['username']}")
     if r["note"]:

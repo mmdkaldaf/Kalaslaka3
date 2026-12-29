@@ -333,13 +333,21 @@ async def close_reader(bot_id):
 # ---------------- کاربر ----------------
 @handler
 async def start(update, ctx):
+    await greet(update, ctx)
+
+
+async def greet(update, ctx, after_phone=False):
+    """خوش‌آمد و منو: با /start، یا بلافاصله پس از تأیید شماره."""
     bot_id, uid = tenant(ctx), update.effective_user.id
     welcome = STORE.bot(bot_id)["welcome"] if bot_id else None
     await update.message.reply_text(welcome or tx.t("start.welcome"), reply_markup=menu(bot_id, uid))
     import sarfix_commands as cmds
     import sarfix_flows as flows
     first = STORE.first_start(bot_id, uid)
-    await flows.start("first_start" if first and flows.load("first_start")["steps"] else "every_start", bot_id, uid)
+    stage = "first_start" if first and flows.load("first_start")["steps"] else "every_start"
+    if after_phone and flows.load("after_phone")["steps"]:
+        stage = "after_phone"
+    await flows.start(stage, bot_id, uid)
     if uid in cmds.privileged(bot_id):  # منوی «/» مدیر پیش از اولین /start قابل تنظیم نیست
         await cmds.sync_chat(ctx.application, bot_id, uid)
 
@@ -822,6 +830,7 @@ def add_handlers(application, bot_id):
     import sarfix_search as search
     import sarfix_off as off
     import sarfix_flows as flows
+    import sarfix_phone as phone
     application.bot_data["tenant"] = bot_id
     priv = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
     commands = {
@@ -843,6 +852,8 @@ def add_handlers(application, bot_id):
             "finduser": users.finduser_cmd, "note": users.note_cmd, "addadmin": users.addadmin_cmd})
         buttons.update({"newbot": mine.new_bot, "mybots": mine.mybots})
     application.bot_data["menu"] = buttons
+    application.add_handler(CallbackQueryHandler(phone.gate), group=-2)  # پیش از تأیید شماره هیچ‌چیز اجرا نمی‌شود
+    application.add_handler(MessageHandler(filters.ALL & ~filters.CONTACT & priv, phone.gate), group=-2)
     application.add_handler(CallbackQueryHandler(off.gate), group=-1)  # دکمه‌ی غیرفعال به هیچ Handlerی نمی‌رسد
     application.add_handler(MessageHandler(filters.TEXT & priv, off.gate), group=-1)
     for name, fn in commands.items():
@@ -918,6 +929,8 @@ async def post_init(application):
     deploy.STATE["mother"] = application
     STORE.recover(CFG.files_dir)
     STORE.recover_deliveries()
+    import sarfix_phone
+    sarfix_phone.encrypt_legacy()
     app_core.purge_readers()
     try:  # فایل‌های مانده از نسخه‌ی قبل همین ابتدا پاک می‌شوند (دیتابیس نه)
         log.info("startup cleanup: %s expired links, %s files removed", *app_core.sweep())

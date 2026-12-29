@@ -21,6 +21,10 @@ MB = 1024 ** 2
 SPECS = {
     "open_public": Spec("باز بودن ربات برای همه", "اگر روشن باشد هر کسی می‌تواند از ربات استفاده کند؛ خاموش یعنی "
                         "فقط مالک، مدیرها و افراد مجاز.", "روشن", switch=True, env="open_public"),
+    "require_phone": Spec("تأیید شماره پیش از استفاده", "کاربر باید پیش از استفاده شماره‌ی خودش را با دکمه‌ی "
+                          "اشتراک مخاطب بفرستد. شماره رمزنگاری می‌شود و فقط مالک می‌بیند. بدون کلید "
+                          "رمزنگاری سرور اجرا نمی‌شود. فقط مالک تغییرش می‌دهد.", "روشن", "1", 0, 1,
+                          switch=True),
     "payment_info": Spec("روش واریز دیگر", "راهنمای یک روش پرداخت غیر از کارت‌به‌کارت (مثلاً شبا یا رمزارز). "
                          "خالی یعنی این روش نمایش داده نمی‌شود. فقط مالک تغییرش می‌دهد.",
                          "کارت 6037-0000-0000-0000 به نام علی؛ سپس کد پیگیری را ثبت کن."),
@@ -102,7 +106,7 @@ SPECS.update({f"notif_{k}": Spec(f"اعلان {title}", "با روشن بودن�
 
 # دسته‌های صفحه‌ی تنظیمات (اعلان‌ها صفحه‌ی خودشان را دارند)
 GROUPS = (
-    ("🏠 عمومی", ("maintenance", "maintenance_message", "open_public", "support", "currency", "rate_per_minute", "flood_suspend_minutes",
+    ("🏠 عمومی", ("maintenance", "maintenance_message", "open_public", "require_phone", "support", "currency", "rate_per_minute", "flood_suspend_minutes",
                 "max_bots_per_user",
                 "error_reports")),
     ("📥 دانلود و لینک", ("free_daily_mb", "max_file_mb", "public_ttl_hours",
@@ -115,7 +119,7 @@ GROUPS = (
 )
 
 # مقصد پول کاربران و گزارش خطا؛ فقط مالک
-OWNER_ONLY = ("card_number", "card_holder", "payment_info", "error_reports")
+OWNER_ONLY = ("require_phone", "card_number", "card_holder", "payment_info", "error_reports")
 
 
 def title_of(key):
