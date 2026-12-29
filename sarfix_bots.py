@@ -813,6 +813,7 @@ def add_handlers(application, bot_id):
     import sarfix_tutorial as tutorial
     import sarfix_mybots as mine
     import sarfix_search as search
+    import sarfix_off as off
     application.bot_data["tenant"] = bot_id
     priv = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
     commands = {
@@ -834,6 +835,8 @@ def add_handlers(application, bot_id):
             "finduser": users.finduser_cmd, "note": users.note_cmd, "addadmin": users.addadmin_cmd})
         buttons.update({"newbot": mine.new_bot, "mybots": mine.mybots})
     application.bot_data["menu"] = buttons
+    application.add_handler(CallbackQueryHandler(off.gate), group=-1)  # دکمه‌ی غیرفعال به هیچ Handlerی نمی‌رسد
+    application.add_handler(MessageHandler(filters.TEXT & priv, off.gate), group=-1)
     for name, fn in commands.items():
         application.add_handler(CommandHandler(name, fn, filters=priv))
     for pattern, fn in ((r"^(buy|pay|code):", finance.on_purchase), (r"^w:", finance.on_wallet),

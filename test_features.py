@@ -9,8 +9,13 @@ import tempfile
 import unittest
 
 import test_ui as ui  # Bot API ساختگی و ابزارهای BotFlow
+from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
+
 import sarfix_backup as backup
 import sarfix_bots as bots
+import sarfix_colors as colors
+import sarfix_off as off
+import sarfix_texts as tx
 import sarfix_config as config
 import sarfix_core as core
 import sarfix_migrations as migrations
@@ -96,6 +101,60 @@ class Restore(ui.UiFlow):
             with self.assertRaises(core.UserError):
                 backup.inspect(junk)
 
+
+class Flow(ui.UiFlow):
+    """BotFlow با دکمه‌ای که پیامِ دارای کیبورد را می‌فشارد."""
+
+    async def tap(self, application, uid, label, data):
+        self.n += 1
+        query = {"id": str(self.n), "chat_instance": "1", "data": data,
+                 "from": {"id": uid, "is_bot": False, "first_name": "u"},
+                 "message": {"message_id": 1, "date": 1, "chat": {"id": uid, "type": "private"}, "text": "x",
+                             "reply_markup": {"inline_keyboard": [[{"text": label, "callback_data": data}]]}}}
+        before = len(base.FakeTelegram.calls)
+        await application.process_update(base.Update.de_json({"update_id": self.n, "callback_query": query},
+                                                             application.bot))
+        return "\n".join(str(p.get("text", "")) for _, _, p in base.FakeTelegram.calls[before:])
+
+
+class DisabledButtons(Flow):
+    async def test_disabled_button_is_visible_but_does_nothing(self):
+        owner = config.OWNER_ID
+        wallet = tx.t("menu.wallet")
+        await self.press(self.mother, owner, "ed:os:1:menu.wallet")
+        start = len(base.FakeTelegram.calls)
+        await self.say(self.mother, 5, "/start")
+        self.assertIn(wallet, str(base.FakeTelegram.calls[start:]))  # هنوز دیده می‌شود
+        for text in (wallet, "/wallet"):
+            self.assertEqual(await self.say(self.mother, 5, text), tx.t("err.button_off"), text)
+        self.assertIn(tx.t("err.button_off"), await self.tap(self.mother, 5, wallet, "w:home"))
+
+        await self.press(self.mother, owner, "ed:om:menu.wallet")
+        await self.say(self.mother, owner, "کیف پول تا فردا بسته است")
+        self.assertEqual(await self.say(self.mother, 5, wallet), "کیف پول تا فردا بسته است")
+        await self.press(self.mother, owner, "ed:os:0:menu.wallet")
+        self.assertNotIn("بسته است", await self.say(self.mother, 5, wallet))
+
+    async def test_any_button_by_name_and_owner_is_never_locked_out(self):
+        owner = config.OWNER_ID
+        await self.press(self.mother, owner, "ed:on")
+        await self.say(self.mother, owner, "متن‌ها و دکمه‌ها")
+        await self.press(self.mother, owner, "ed:os:1:=")
+        self.assertIn("✏️", await self.tap(self.mother, owner, "✏️ متن‌ها و دکمه‌ها", "ed:home"))
+        self.s.set_role(50, "super_admin", 1)
+        self.assertIn(tx.t("err.button_off"), await self.tap(self.mother, 50, "✏️ متن‌ها و دکمه‌ها", "ed:home"))
+        self.assertIsNone(self.s.one("SELECT 1 FROM ui_menu"))  # مخفی‌سازی دست نخورده
+
+    async def test_disabled_link_button_cannot_open(self):
+        off.turn(1, "=سایت", True)
+        painted = colors.paint(Markup([[Btn("سایت", url="https://example.com")]]))
+        self.assertEqual(painted["inline_keyboard"][0][0]["callback_data"], "off")
+        self.assertNotIn("url", painted["inline_keyboard"][0][0])
+
+
+for _cls in (Flow, DisabledButtons):
+    for _name in [n for n in dir(ui.UiFlow) if n.startswith("test_")]:
+        setattr(_cls, _name, None)
 
 for _name in [n for n in dir(ui.UiFlow) if n.startswith("test_")]:
     setattr(Restore, _name, None)

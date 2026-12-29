@@ -291,7 +291,7 @@ async def addadmin_cmd(update, ctx):
 
 
 # ---------------- گزارش عملیات ----------------
-ACTIONS = {
+ACTIONS = {"button_off": "غیرفعال‌کردن دکمه", "button_on": "فعال‌کردن دکمه", 
     "text": "تغییر متن", "menu": "تغییر چیدمان",
     "addplan": "ساخت پلن", "setplan": "ویرایش پلن", "plan_deleted": "حذف پلن", "adjust": "اصلاح کیف پول",
     "agent": "وضعیت نماینده", "agent_percent": "درصد نماینده", "backup": "پشتیبان‌گیری", "ban": "مسدودی ربات",

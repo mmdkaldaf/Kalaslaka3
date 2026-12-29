@@ -14,6 +14,7 @@ from sarfix_search import normalize
 log = logging.getLogger("sarfix.colors")
 STYLES = {"primary": "🔵 آبی", "success": "🟢 سبز", "danger": "🔴 قرمز", "": "⚪️ پیش‌فرض"}
 PREFIX = "color:"
+OFF = "off:"  # دکمه‌ی غیرفعال؛ مقدار = پیام اختصاصی یا خالی (پیام پیش‌فرض)
 
 
 def of(target):
@@ -27,10 +28,10 @@ def choose(actor, target, style):
     b.STORE.audit(actor, "button_color", f"{target} {style or 'default'}")
 
 
-def chosen():
-    """[(هدف، رنگ)] قدیمی‌تر اول؛ اگر دو هدف یک اسم داشته باشند آخرین انتخاب می‌ماند."""
-    rows = b.STORE.q("SELECT key, value FROM ui_texts WHERE key LIKE ? ORDER BY updated_at", PREFIX + "%")
-    return [(r["key"][len(PREFIX):], r["value"]) for r in rows]
+def chosen(prefix=PREFIX):
+    """[(هدف، مقدار)] قدیمی‌تر اول؛ اگر دو هدف یک اسم داشته باشند آخرین انتخاب می‌ماند."""
+    rows = b.STORE.q("SELECT key, value FROM ui_texts WHERE key LIKE ? ORDER BY updated_at, rowid", prefix + "%")
+    return [(r["key"][len(prefix):], r["value"]) for r in rows]
 
 
 def label_of(target):
@@ -43,36 +44,45 @@ def _plain(label):
     return normalize(label) or label.strip()  # «تأیید» و «✅ تأیید» یکی‌اند
 
 
-def matcher():
-    """تابعی که رنگِ متنِ یک دکمه را می‌دهد."""
+def matcher(prefix=PREFIX):
+    """تابعی که مقدارِ ذخیره‌شده (مثلاً رنگ) برای متنِ یک دکمه را می‌دهد؛ None اگر چیزی ذخیره نشده."""
     exact, patterns = {}, []
-    for target, style in chosen():
-        label = label_of(target)
-        parts = re.split(r"\{\w+\}", label)
-        if len(parts) > 1 and normalize("".join(parts)):  # دکمه‌ی متغیردار، مثل «تمدید {title}»
-            patterns.append((re.compile(".+".join(map(re.escape, parts)), re.S), style))
-        elif label:
-            exact[_plain(label)] = style
+    for target, value in chosen(prefix):
+        # اسم پیش‌فرض هم پذیرفته می‌شود: پیام‌ها و صفحه‌کلیدهای قدیمی همان را دارند
+        for label in {label_of(target), tx.TEXTS[target][2] if target in tx.TEXTS else ""}:
+            parts = re.split(r"\{\w+\}", label)
+            if len(parts) > 1 and normalize("".join(parts)):  # دکمه‌ی متغیردار، مثل «تمدید {title}»
+                patterns.append((re.compile(".+".join(map(re.escape, parts)), re.S), value))
+            elif label:
+                exact[_plain(label)] = value
     if not exact and not patterns:
         return None
 
-    def style_of(text):
+    def value_of(text):
         found = exact.get(_plain(text))
-        return found or next((s for p, s in patterns if p.fullmatch(text)), None)
+        return found if found is not None else next((v for p, v in patterns if p.fullmatch(text)), None)
 
-    return style_of
+    return value_of
 
 
 def paint(markup):
-    """کیبورد رنگ‌شده (dict)، یا همان ورودی اگر رنگی انتخاب نشده."""
-    style_of = matcher()
-    if not style_of or not hasattr(markup, "to_dict"):
+    """کیبورد رنگ‌شده (dict)، یا همان ورودی اگر رنگ یا دکمه‌ی غیرفعالی نیست."""
+    style_of, off_of = matcher(), matcher(OFF)
+    if not (style_of or off_of) or not hasattr(markup, "to_dict"):
         return markup
     data = markup.to_dict()
     for row in data.get("inline_keyboard") or data.get("keyboard") or []:
         for button in row:
-            if isinstance(button, dict) and (style := style_of(button.get("text", ""))):
+            if not isinstance(button, dict):
+                continue
+            label = button.get("text", "")
+            if style_of and (style := style_of(label)):
                 button["style"] = style
+            # دکمه‌ی لینک‌دارِ غیرفعال نباید باز شود؛ فشردنش پیام غیرفعال بودن می‌دهد
+            if off_of and off_of(label) is not None:
+                for field in ("url", "web_app", "login_url"):
+                    if button.pop(field, None):
+                        button["callback_data"] = "off"
     return data
 
 

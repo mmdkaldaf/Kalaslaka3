@@ -7,6 +7,7 @@ import sarfix_bots as b
 import sarfix_colors as colors
 import sarfix_core as core
 import sarfix_finance as fin
+import sarfix_off as off
 import sarfix_texts as tx
 
 show, back, ask = fin.show, fin.back, fin.ask
@@ -41,7 +42,8 @@ def home_view():
     buttons = [Btn(title, callback_data=f"ed:g:{i}:0") for i, title in enumerate(tx.GROUPS.values())]
     buttons = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     buttons += [[Btn("🧩 ترتیب و نمایش دکمه‌ها", callback_data="ed:m")],
-                [Btn("🎨 رنگ دکمه‌ها", callback_data="ed:cl")], back("adm:home")]
+                [Btn("🎨 رنگ دکمه‌ها", callback_data="ed:cl")],
+                [Btn("⛔️ دکمه‌های غیرفعال", callback_data="ed:ol")], back("adm:home")]
     return ("✏️ متن‌ها و دکمه‌ها\nیک دسته را انتخاب کن. موردهای تغییرکرده با ✳️ نشان داده می‌شوند.\n"
             "متن‌ها برای ربات مادر و ربات‌های فرزند مشترک‌اند."), buttons
 
@@ -80,6 +82,8 @@ def key_view(key):
     reset = [[Btn("♻️ بازگشت به پیش‌فرض", callback_data=f"ed:r:{key}")]] if changed(key) else []
     if key.startswith(("btn.", "menu.")):
         reset.append([Btn(f"🎨 رنگ: {colors.STYLES[colors.of(key)]}", callback_data=f"ed:c:{key}")])
+        state = "فعال ✅" if off.message_of(key) is None else "غیرفعال ⛔️"
+        reset.append([Btn(f"کارکرد دکمه: {state}", callback_data=f"ed:o:{key}")])
     return text, [row] + reset + [back(group_back(key))]
 
 
@@ -141,6 +145,44 @@ def color_view(ctx, target):
     return (f"🎨 رنگ دکمه‌ی «{label}»\nفعلی: {colors.STYLES[current]}\nدکمه‌های هم‌اسم هم همین رنگ را می‌گیرند. "
             "نمونه‌ی زیر با رنگ فعلی است:",
             [[Btn(label[:60], callback_data="ed:noop")], options[:2], options[2:], back(back_to)])
+
+
+def offs_view():
+    rows = colors.chosen(colors.OFF)[:40]
+    buttons = [[Btn(f"⛔️ {tx.fill(colors.label_of(target), SAMPLES) or target}"[:60], callback_data=f"ed:oo:{i}")]
+               for i, (target, _) in enumerate(rows)]
+    buttons += [[Btn("🎯 انتخاب دکمه با نوشتن اسمش", callback_data="ed:on")], back("ed:home")]
+    return ("⛔️ دکمه‌های غیرفعال\nدکمه‌ی غیرفعال دیده می‌شود ولی کار نمی‌کند و پیام می‌دهد. دکمه‌های منو و صفحه‌ها "
+            "را از دسته‌ی خودشان و هر دکمه‌ی دیگر (مثل دکمه‌های پنل) را با نوشتن اسمش انتخاب کن. خودِ تو در پنل "
+            "مدیریت هیچ‌وقت قفل نمی‌شوی."), buttons
+
+
+def off_view(ctx, target):
+    """target: کلید متن، یا «=» برای دکمه‌ای که اسمش در user_data است."""
+    if target == "=":
+        label = ctx.user_data.get("off_label")
+        if not label:
+            raise core.UserError("دوباره اسم دکمه را بفرست.")
+        real, back_to = f"={label}", "ed:ol"
+    else:
+        real, back_to = known(target), f"ed:k:{target}"
+        label = tx.fill(tx.template(target), SAMPLES)
+    message = off.message_of(real)
+    if message is None:
+        text = f"دکمه‌ی «{label}» الان فعال است."
+        buttons = [[Btn("⛔️ غیرفعال کن", callback_data=f"ed:os:1:{target}")]]
+    else:
+        shown = message or f"{tx.t('err.button_off')} (پیام پیش‌فرض)"
+        text = f"دکمه‌ی «{label}» غیرفعال است.\nپیامی که کاربر می‌بیند:\n\n{shown}"
+        buttons = [[Btn("✅ فعال کن", callback_data=f"ed:os:0:{target}")],
+                   [Btn("💬 پیام اختصاصی این دکمه", callback_data=f"ed:om:{target}")],
+                   [Btn("✏️ پیام پیش‌فرضِ همه", callback_data="ed:k:err.button_off")]]
+    return text, buttons + [back(back_to)]
+
+
+def target_of(ctx, target):
+    off_view(ctx, target)  # هدف معتبر است
+    return f"={ctx.user_data['off_label']}" if target == "=" else target
 
 
 def change_menu(actor, name, action, index):
@@ -238,6 +280,29 @@ async def on_editor(update, ctx):
             colors.choose(actor, f"={ctx.user_data['color_label']}" if target == "=" else target,
                           style if style in colors.STYLES else "")
             view = color_view(ctx, target)
+        elif action == "ol":
+            view = offs_view()
+        elif action == "o":
+            view = off_view(ctx, args[0])
+        elif action == "oo":
+            rows = colors.chosen(colors.OFF)
+            if int(args[0]) >= len(rows):
+                view = offs_view()
+            else:
+                target = rows[int(args[0])][0]
+                if target.startswith("="):
+                    ctx.user_data["off_label"] = target[1:]
+                view = off_view(ctx, "=" if target.startswith("=") else target)
+        elif action == "on":
+            return await ask(update, ctx, ("e_off", ""),
+                             "اسم دکمه را همین‌جا بفرست، همان‌طور که روی آن نوشته شده (ایموجی لازم نیست).", "ed:ol")
+        elif action == "os":
+            off.turn(actor, target_of(ctx, args[1]), args[0] == "1")
+            view = off_view(ctx, args[1])
+        elif action == "om":
+            target_of(ctx, args[0])
+            return await ask(update, ctx, ("e_offmsg", args[0]),
+                             f"پیام تازه را بفرست (حداکثر {off.MAX_MESSAGE} حرف).", f"ed:o:{args[0]}")
         elif action in ("mm", "mp", "mr", "up", "dn", "h"):
             name = args[0]
             if name not in tx.MENUS:
@@ -262,6 +327,15 @@ async def on_input(update, ctx, state):
     if b.tenant(ctx) != 0 or uid != b.config.OWNER_ID:
         raise core.UserError("مجوز این کار را نداری.")
     value = update.message.text.strip()
+    if state[0] == "e_off":
+        ctx.user_data["off_label"] = value[:60]
+        return await show(update, *off_view(ctx, "="))
+    if state[0] == "e_offmsg":
+        if not 0 < len(value) <= off.MAX_MESSAGE:
+            ctx.user_data["ask"] = state
+            raise core.UserError(f"پیام باید بین ۱ تا {off.MAX_MESSAGE} حرف باشد. دوباره بفرست.")
+        off.turn(uid, target_of(ctx, key), True, value)
+        return await show(update, *off_view(ctx, key))
     if state[0] == "e_color":
         ctx.user_data["color_label"] = value[:60]
         return await show(update, *color_view(ctx, "="))
